@@ -361,7 +361,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "railroad-diagrams", marker = "extra == 'dev'", specifier = ">=3" },
+    { name = "railroad-diagrams", marker = "extra == 'dev'", specifier = ">=3.0.1" },
     { name = "regex", specifier = ">=2024.11.6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "sqlalchemy", specifier = ">=2.0.36" },
@@ -517,6 +517,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/72/34/14ca021ce8e5dfedc35312d08ba8bf51fdd999c576889fc2c24cb97f4f10/iniconfig-2.3.0.tar.gz", hash = "sha256:c76315c77db068650d49c5b56314774a7804df16fee4402c1f19d6d15d8c4730", size = 20503, upload-time = "2025-10-18T21:55:43.219Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cb/b1/3846dd7f199d53cb17f49cba7e651e9ce294d8497c8c150530ed11865bb8/iniconfig-2.3.0-py3-none-any.whl", hash = "sha256:f631c04d2c48c52b84d0d0549c99ff3859c98df65b3101406327ecc7d53fbf12", size = 7484, upload-time = "2025-10-18T21:55:41.639Z" },
+]
+
+[[package]]
+name = "kdl-py"
+version = "1.5.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/b8/67dcda2d50b535691d5672aba58666457ca39e9f6bc89d40113188c70d62/kdl_py-1.5.2.tar.gz", hash = "sha256:ce9a65d6d638a8290f908fc8559fd9f91c7f3c35f5fcb338e7cc8f3eb4c49e46", size = 152313, upload-time = "2026-12-11T17:36:46.675Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cb/ef/6cd6955e275a1d82cf42244e42479a7618a5d0d9dd6252b25cd0dd555b28/kdl_py-1.5.2-py3-none-any.whl", hash = "sha256:119f8c9b62f26a71d14358a56c6b73386119407acc1f504e9c65ea23209735d5", size = 76652, upload-time = "2026-12-11T17:36:44.943Z" },
 ]
 
 [[package]]
@@ -1280,11 +1289,14 @@ wheels = [
 
 [[package]]
 name = "railroad-diagrams"
-version = "3.0.1"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3a/08/25c49a573ff9c482cc7bc48574440170a6a9ad5562de5c50db8887ecfece/railroad-diagrams-3.0.1.tar.gz", hash = "sha256:a91332bac900cb3c367331fa9b699f0897bcf86b7264f65458675df430d04ce3", size = 22057, upload-time = "2023-02-14T21:23:28.346Z" }
+dependencies = [
+    { name = "kdl-py" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/08/40/e05b1b5dc3d5a34187c953e69969498498779ca8e756879fb1e1d6aed05b/railroad_diagrams-4.0.0.tar.gz", hash = "sha256:5c7790b5e86f4cc3d128558cdf061576758b3c1478bbef597f3742a334026400", size = 66666, upload-time = "2026-12-10T00:42:08.774Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/43/fcf01f1ab9f744c545384bacea51016a267162de0b9e7c6fcd4996c84231/railroad_diagrams-3.0.1-py3-none-any.whl", hash = "sha256:d414ff2439ed53345950e197938097548721b5d097926fafeaabc2bb069b44f9", size = 15012, upload-time = "2023-02-14T21:23:26.353Z" },
+    { url = "https://files.pythonhosted.org/packages/29/12/25824fe01c4a0d2f4d819bcc4d795202876a57b717f0fbef395f58f27c88/railroad_diagrams-4.0.0-py3-none-any.whl", hash = "sha256:69e32cb0d11ca043141d905bcaa14aad0b1ee9c6945e907dc48c112c659fe54e", size = 36656, upload-time = "2026-12-10T00:42:07.076Z" },
 ]
 
 [[package]]
