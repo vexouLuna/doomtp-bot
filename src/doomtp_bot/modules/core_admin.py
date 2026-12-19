@@ -18,6 +18,7 @@ from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import DEFAULT_PREFIX, Context, parse, parse_template
 from doomtp_bot.modules._common import actor, is_custom, need, policy_of, rank, reject_filtered, rule_spec, user_arg
 from doomtp_bot.modules.services import service, services
+from doomtp_bot.policy.central import CentralError
 from doomtp_bot.policy.repository import PolicyRepository
 from doomtp_bot.policy.roles import (
     BOT_ADMIN_RANK,
@@ -589,7 +590,10 @@ async def _admin(ctx: CommandContext, v: list[str], args: Args) -> Result:
     if action not in ("add", "remove"):
         raise CommandError(f"usage: {ADMIN_USAGE}")
     user = await user_arg(ctx, v[1])
-    await policy.mutate(lambda repo: repo.set_global_admin(user["id"], user["name"], action == "add", actor(ctx)))
+    try:
+        await policy.set_global_admin(user["id"], user["name"], action == "add", actor(ctx))
+    except CentralError as exc:
+        raise CommandError(str(exc)) from None
     return Result.success(f"{user['display']} is {'now' if action == 'add' else 'no longer'} a bot admin")
 
 
