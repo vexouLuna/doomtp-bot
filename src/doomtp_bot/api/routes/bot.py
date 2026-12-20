@@ -45,6 +45,7 @@ from doomtp_bot.api.routes.filters import (
     remove_filter_from,
 )
 from doomtp_bot.customcmds.resolution import system_specs
+from doomtp_bot.policy.central import CentralError
 from doomtp_bot.policy.roles import BOT_OWNER_RANK, GLOBAL
 
 router = APIRouter(prefix="/api/v1", tags=["bot"])
@@ -75,6 +76,13 @@ def _check_owner(request: Request, caller: Caller) -> None:
         raise HTTPException(status_code=403, detail="only a bot owner can add or remove bot admins")
 
 
+async def _set_admin(request: Request, user_id: str, login: str, enabled: bool, caller: Caller) -> None:
+    try:
+        await _policy(request).set_global_admin(user_id, login, enabled, caller.actor)
+    except CentralError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
 class AdminBody(BaseModel):
     login: str = Field(min_length=1, max_length=40)
 
@@ -85,7 +93,7 @@ async def add_admin(request: Request, body: AdminBody, caller: Caller = ADMIN_WR
     user = await deps.twitch(request).resolve_user(body.login.lstrip("@"))
     if user is None:
         raise HTTPException(status_code=404, detail=f"no Twitch user named {body.login}")
-    await _policy(request).mutate(lambda repo: repo.set_global_admin(user["id"], user["name"], True, caller.actor))
+    await _set_admin(request, user["id"], user["name"], True, caller)
     return {"user_id": user["id"], "login": user["name"], "admin": True}
 
 
@@ -98,7 +106,7 @@ async def remove_admin(request: Request, user_id: str, caller: Caller = ADMIN_WR
     if user_id not in policy.global_admin_ids():
         raise HTTPException(status_code=404, detail=f"{user_id} isn't a bot admin")
     login = await _login_of(request, user_id, {}) or ""
-    await policy.mutate(lambda repo: repo.set_global_admin(user_id, login, False, caller.actor))
+    await _set_admin(request, user_id, login or user_id, False, caller)
     return {"user_id": user_id, "admin": False}
 
 

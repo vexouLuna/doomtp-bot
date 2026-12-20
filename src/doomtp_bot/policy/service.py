@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import structlog
 
 from doomtp_bot.policy.cooldowns import CooldownTracker
-from doomtp_bot.policy.repository import PolicyRepository
+from doomtp_bot.policy.repository import Actor, PolicyRepository
 from doomtp_bot.policy.roles import (
     BOT_ADMIN_RANK,
     BOT_OWNER_RANK,
@@ -30,6 +30,7 @@ from doomtp_bot.runtime.spec import CommandSpec, Cooldown, LogLevel
 from doomtp_bot.storage.db import Connection
 
 if TYPE_CHECKING:
+    from doomtp_bot.policy.central import CentralAdmins
     from doomtp_bot.runtime.context import ExecContext
 
 log = structlog.get_logger(__name__)
@@ -63,6 +64,7 @@ class PolicyService:
         self._clock = clock
         self._callback_sent: dict[tuple[str, str, str, str], float] = {}
         self._write_lock = asyncio.Lock()
+        self.central: CentralAdmins | None = None  # set when vex-auth keeps the bot admins (ADR-0040)
 
     async def reload(self) -> None:
         self._snapshot = await load_snapshot(self._repo.conn)
@@ -75,6 +77,16 @@ class PolicyService:
                 result = await result
             await self.reload()
             return result
+
+    async def set_global_admin(self, user_id: str, login: str, enabled: bool, actor: Actor) -> None:
+        """Adds or removes a bot admin, wherever they are kept. Raises CentralError if vex-auth didn't take it."""
+        if self.central is not None:
+            await self.central.set(user_id, login, enabled, actor)
+        else:
+            await self.mutate(lambda repo: repo.set_global_admin(user_id, login, enabled, actor))
+
+    async def global_admin_logins(self) -> dict[str, str | None]:
+        return await self._repo.global_admin_logins()
 
     async def sync_logins(self, users: Mapping[str, str]) -> list[str]:
         """Follow Twitch renames by id (see PolicyRepository.sync_logins). Returns the renamed channels."""

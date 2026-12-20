@@ -50,6 +50,7 @@ from doomtp_bot.moderation.automod import AutoMod
 from doomtp_bot.moderation.index import ModerationIndex
 from doomtp_bot.modules import builtin_registry
 from doomtp_bot.modules.services import BotServices
+from doomtp_bot.policy.central import CentralAdmins
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.roles import MODERATOR_RANK
 from doomtp_bot.policy.service import PolicyService
@@ -396,17 +397,19 @@ class Bot:
         if settings.signin_provider == "vex":
             auth_secret = settings.vex_auth_secret()
             if settings.vex_auth_url and auth_secret:
+                vex_http = VexAuthHttp(
+                    settings.vex_auth_internal_url or settings.vex_auth_url,
+                    settings.vex_auth_client_id,
+                    auth_secret,
+                )
                 self.signin = VexSignIn(
                     auth_url=settings.vex_auth_url,
                     client_id=settings.vex_auth_client_id,
                     redirect_uri=admin_callback,
-                    http=VexAuthHttp(
-                        settings.vex_auth_internal_url or settings.vex_auth_url,
-                        settings.vex_auth_client_id,
-                        auth_secret,
-                    ),
+                    http=vex_http,
                     policy=self.policy,
                 )
+                self.policy.central = CentralAdmins(vex_http, self.policy)
             else:
                 log.warning("signin.not_configured", provider="vex", missing="VEX_AUTH_URL or its secret")
         elif settings.twitch_client_id and secret:
@@ -479,9 +482,15 @@ class Bot:
         log.info("bot.start", version=__version__, api=f"http://{settings.web_host}:{settings.web_port}")
         self.timers.start()
         twitch_start = asyncio.create_task(self.start_twitch())
+        central = self.policy.central
+        syncing = asyncio.create_task(central.run()) if central is not None else None
         try:
             await server.serve()
         finally:
+            if syncing is not None:
+                syncing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await syncing
             await self._shut_down(twitch_start)
 
     async def _shut_down(self, twitch_start: asyncio.Task[None]) -> None:

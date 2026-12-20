@@ -319,6 +319,13 @@ class VexAuthHttp:
             raise OAuthError(f"vex-auth session check failed ({status})")
         return bool(body.get("active"))
 
+    async def service(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        """This bot's permissions there (policy/central.py)."""
+        try:
+            return await self._call(method, f"/v2/service{path}", json=body)
+        except aiohttp.ClientError as exc:
+            raise ConnectionError(str(exc)) from exc
+
     async def moderated_channels(self, user_id: str) -> list[str]:
         channels: list[str] = []
         cursor: str | None = None

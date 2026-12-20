@@ -176,6 +176,10 @@ class PolicyRepository:
         ) as cur:
             return [(r["user_id"], r["user_login"], r["expires_at"]) for r in await cur.fetchall()]
 
+    async def global_admin_logins(self) -> dict[str, str | None]:
+        async with await self.conn.execute("SELECT user_id, user_login FROM global_admins") as cur:
+            return {r["user_id"]: r["user_login"] for r in await cur.fetchall()}
+
     async def set_global_admin(self, user_id: str, user_login: str, enabled: bool, actor: Actor) -> None:
         async with transaction(self.conn):
             if enabled:
