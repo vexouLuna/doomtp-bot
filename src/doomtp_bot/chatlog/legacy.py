@@ -8,10 +8,22 @@ before it. The two must agree (`tests/test_raw_events.py`), since a reader canno
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
 from doomtp_bot.core.events import ChatMessage, ChatNotification
+
+
+def as_stored(
+    event: dict[str, Any] | None, line: str | None, rebuilt: Callable[[], dict[str, Any]]
+) -> tuple[dict[str, Any], str]:
+    """`raw` and `raw_format` (ADR-0024): what Twitch sent, else the IRC line, else a legacy rebuild."""
+    if event is not None:
+        return event, "eventsub"
+    if line is not None:
+        return {"line": line}, "irc"
+    return rebuilt(), "legacy"
 
 
 def _strip(value: Any) -> Any:

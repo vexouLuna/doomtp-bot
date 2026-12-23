@@ -36,12 +36,8 @@ ACTION_WINDOW_MS = 2000  # how far apart two sightings of one action can be (cha
 
 
 def _raw(event: dict[str, Any] | None, line: str | None, rebuilt: Callable[[], dict[str, Any]]) -> tuple[str, str]:
-    """`raw` and `raw_format` (ADR-0024): what Twitch sent, else the IRC line, else a legacy rebuild."""
-    if event is not None:
-        return json.dumps(event), "eventsub"
-    if line is not None:
-        return json.dumps({"line": line}), "irc"
-    return json.dumps(rebuilt()), "legacy"
+    raw, raw_format = legacy.as_stored(event, line, rebuilt)
+    return json.dumps(raw), raw_format
 
 
 class ChatLogWriter:

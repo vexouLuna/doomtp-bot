@@ -183,8 +183,20 @@ class TwitchAuth:
         missing = [s for s in ("user:read:chat", "user:write:chat") if s not in scopes]
         if missing:
             raise OAuthError(f"required scopes were not granted: {', '.join(missing)}")
+        await self._save(BOT_IDENTITY, token, info, scopes)
+        if set(scopes) & set(BROADCASTER_SCOPES) and token.get("refresh_token"):
+            # The same token stands for the bot's own channel. Refreshes update every row of a user.
+            await self._save(broadcaster_identity(info["user_id"]), token, info, scopes)
+        else:
+            await self.tokens.forget(broadcaster_identity(info["user_id"]))  # an older, separate token
+        account = AuthorizedAccount(info["user_id"], info["login"], scopes)
+        if self.on_bot_authorized is not None:
+            await self.on_bot_authorized(account)
+        return account
+
+    async def _save(self, identity: str, token: dict[str, Any], info: dict[str, Any], scopes: tuple[str, ...]) -> None:
         await self.tokens.save(
-            identity=BOT_IDENTITY,
+            identity=identity,
             user_id=info["user_id"],
             login=info["login"],
             access_token=token["access_token"],
@@ -192,23 +204,6 @@ class TwitchAuth:
             scopes=scopes,
             expires_in=token.get("expires_in"),
         )
-        if set(scopes) & set(BROADCASTER_SCOPES) and token.get("refresh_token"):
-            # The same token stands for the bot's own channel. Refreshes update every row of a user.
-            await self.tokens.save(
-                identity=broadcaster_identity(info["user_id"]),
-                user_id=info["user_id"],
-                login=info["login"],
-                access_token=token["access_token"],
-                refresh_token=token.get("refresh_token"),
-                scopes=scopes,
-                expires_in=token.get("expires_in"),
-            )
-        else:
-            await self.tokens.forget(broadcaster_identity(info["user_id"]))  # an older, separate token
-        account = AuthorizedAccount(info["user_id"], info["login"], scopes)
-        if self.on_bot_authorized is not None:
-            await self.on_bot_authorized(account)
-        return account
 
     async def _bot_id(self) -> str | None:
         if self.expected_bot_id:
@@ -229,15 +224,7 @@ class TwitchAuth:
         if info["user_id"] == await self._bot_id():
             # A second token for the bot's user would replace the bot's own in the Twitch client.
             raise OAuthError("this is the bot's own account. Its channel is connected by signing in at /auth/login")
-        await self.tokens.save(
-            identity=broadcaster_identity(info["user_id"]),
-            user_id=info["user_id"],
-            login=info["login"],
-            access_token=token["access_token"],
-            refresh_token=token.get("refresh_token"),
-            scopes=scopes,
-            expires_in=token.get("expires_in"),
-        )
+        await self._save(broadcaster_identity(info["user_id"]), token, info, scopes)
         account = AuthorizedAccount(info["user_id"], info["login"], scopes, flow="broadcaster")
         if self.on_broadcaster_authorized is not None:
             await self.on_broadcaster_authorized(account)
