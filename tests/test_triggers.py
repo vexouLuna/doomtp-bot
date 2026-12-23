@@ -156,22 +156,19 @@ async def test_triggers_run_at_the_creators_rank(h: Harness) -> None:
 async def test_a_trigger_made_by_a_trigger_never_outranks_it(h: Harness) -> None:
     # A moderator-rank listener set off by the broadcaster: what it creates gets the listener's rank, not the
     # broadcaster's, or a trigger could hand out more than it was ever given.
-    await h.triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="listener",
-        expr="trigger add raid echo raid!",
-        match={"regex": r"\bmake one\b"},
-        run_as_rank=80,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
+    await _add(h.triggers, "listener", "trigger add raid echo raid!", match={"regex": r"\bmake one\b"}, rank=80)
     [(listener, fields)] = h.triggers.listeners_matching(CHANNEL_ID, "make one")
     report = await h.runner.run(
         listener, channel_login=CHANNEL_LOGIN, match=fields, user=(CHANNEL_ID, CHANNEL_LOGIN, "DoomTP")
     )
     assert report is not None and report.result.ok, report and report.result.message
     assert [t.run_as_rank for t in h.triggers.in_channel(CHANNEL_ID) if t.type == "raid"] == [80]
+
+
+async def _add(triggers: TriggerService, type_: str, expr: str, *, rank: int = 0, **kw: Any) -> None:
+    await triggers.add(
+        channel_id=CHANNEL_ID, type_=type_, expr=expr, run_as_rank=rank, created_by="300", prefix="!", via="chat", **kw
+    )
 
 
 # ── running them ───────────────────────────────────────────────────────────
@@ -225,16 +222,7 @@ async def test_nothing_runs_where_the_bot_is_switched_off(h: Harness) -> None:
 
 async def test_match_conditions_filter_events(h: Harness) -> None:
 
-    await h.triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="raid",
-        expr="echo big raid",
-        match={"min_viewers": 50},
-        run_as_rank=80,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
+    await _add(h.triggers, "raid", "echo big raid", match={"min_viewers": 50}, rank=80)
     assert h.triggers.event_triggers(CHANNEL_ID, "raid", {"viewers": 10}) == []
     assert len(h.triggers.event_triggers(CHANNEL_ID, "raid", {"viewers": 80})) == 1
 
@@ -249,53 +237,16 @@ async def test_the_dispatcher_runs_listeners_and_notification_triggers(dbs: Data
 
     policy = await policy_with_channels(dbs.bot, (CHANNEL_ID, CHANNEL_LOGIN), joined=True, clock=TickingClock())
     triggers = TriggerService(dbs.bot)
-    await triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="listener",
-        expr="echo heard {match.0}",
-        match={"regex": r"\bhello\b"},
-        run_as_rank=0,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
-    await triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="raid",
-        expr="echo raid!",
-        run_as_rank=0,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
-    await triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="redemption",
-        expr="echo {event.user.display} wants {event.reward.title}: {event.input}",
+    await _add(triggers, "listener", "echo heard {match.0}", match={"regex": r"\bhello\b"})
+    await _add(triggers, "raid", "echo raid!")
+    await _add(
+        triggers,
+        "redemption",
+        "echo {event.user.display} wants {event.reward.title}: {event.input}",
         match={"reward_id": "rw1"},
-        run_as_rank=0,
-        created_by="300",
-        prefix="!",
-        via="chat",
     )
-    await triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="stream_online",
-        expr="echo live: {event.title}",
-        run_as_rank=0,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
-    await triggers.add(
-        channel_id=CHANNEL_ID,
-        type_="bot_modded",
-        expr="echo thanks for the sword, {event.channel.login}",
-        run_as_rank=0,
-        created_by="300",
-        prefix="!",
-        via="chat",
-    )
+    await _add(triggers, "stream_online", "echo live: {event.title}")
+    await _add(triggers, "bot_modded", "echo thanks for the sword, {event.channel.login}")
     sender = FakeSender()
     outbox = Outbox(sender, None)
     writer = ChatLogWriter(dbs.chatlog)
@@ -372,15 +323,7 @@ async def _watching_dispatcher(dbs: Databases, *, pyramid_trigger: bool) -> tupl
     policy = await policy_with_channels(dbs.bot, (CHANNEL_ID, CHANNEL_LOGIN), joined=True, clock=TickingClock())
     triggers = TriggerService(dbs.bot)
     if pyramid_trigger:
-        await triggers.add(
-            channel_id=CHANNEL_ID,
-            type_="pyramid",
-            expr="echo {event.phase} {event.width} bot={event.by_bot} rank={$chatter.rank}",
-            run_as_rank=0,
-            created_by="300",
-            prefix="!",
-            via="chat",
-        )
+        await _add(triggers, "pyramid", "echo {event.phase} {event.width} bot={event.by_bot} rank={$chatter.rank}")
     sender = FakeSender()
     outbox = Outbox(sender, None)
     writer = ChatLogWriter(dbs.chatlog)

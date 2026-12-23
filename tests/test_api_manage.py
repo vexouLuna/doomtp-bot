@@ -11,50 +11,23 @@ import httpx
 import pytest
 
 from doomtp_bot.api.keys import ApiKeyService
-from doomtp_bot.api.sessions import SESSION_COOKIE
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.scopes import GLOBAL
 from tests.test_api_data import (  # noqa: F401  (fixtures)
     CHANNEL_ID,
     CHANNEL_LOGIN,
     app_and_keys,
+    as_admin,
+    as_broadcaster,
+    as_mod,
+    as_user,
     auth,
     client,
+    sign_in,
     write_key,
 )
 
 OWN = f"/api/v1/channels/{CHANNEL_LOGIN}"
-
-
-def sign_in(client: httpx.AsyncClient, app: Any, **session: Any) -> dict[str, str]:
-    """Sign `client` in as a Twitch sign-in would, and return the CSRF header."""
-    made = app.state.admin_auth.login(**session)
-    client.cookies.set(SESSION_COOKIE, made.token)
-    return {"X-CSRF-Token": made.csrf}
-
-
-def as_user(client: httpx.AsyncClient, app: Any) -> dict[str, str]:
-    """friend: moderates nothing the bot is in."""
-    return sign_in(client, app, role="user", user_id="200", user_login="friend")
-
-
-def as_mod(client: httpx.AsyncClient, app: Any) -> dict[str, str]:
-    return sign_in(client, app, role="moderator", user_id="300", user_login="mod", channels=frozenset({CHANNEL_LOGIN}))
-
-
-def as_broadcaster(client: httpx.AsyncClient, app: Any) -> dict[str, str]:
-    return sign_in(
-        client,
-        app,
-        role="moderator",
-        user_id=CHANNEL_ID,
-        user_login=CHANNEL_LOGIN,
-        channels=frozenset({CHANNEL_LOGIN}),
-    )
-
-
-def as_admin(client: httpx.AsyncClient, app: Any, user_id: str = "400", login: str = "alice") -> dict[str, str]:
-    return sign_in(client, app, role="admin", user_id=user_id, user_login=login)
 
 
 @pytest.fixture

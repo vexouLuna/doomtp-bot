@@ -719,6 +719,20 @@ def quick_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bot_module, "FIRST_RETRY_S", 0.0)  # backoff of 0 s, so restarts don't sleep
 
 
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Every `asyncio.sleep` asked for, none of them waited out."""
+    asked: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        asked.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return asked
+
+
 @pytest.mark.usefixtures("quick_restarts")
 async def test_starting_again_clears_the_outage_it_announced() -> None:
     """A re-authorization re-runs start_twitch; the next start must not repeat a stale outage."""
@@ -761,9 +775,7 @@ async def test_a_restart_asked_for_while_one_runs_goes_round_once_more() -> None
 
 
 @pytest.mark.usefixtures("quick_restarts")
-async def test_a_failed_restart_tries_again_and_backs_off() -> None:
-    import doomtp_bot.app.bot as bot_module
-
+async def test_a_failed_restart_tries_again_and_backs_off(sleeps: list[float]) -> None:
     answers = iter([RuntimeError("helix down"), RuntimeError("still down"), True])
 
     async def start() -> bool:
@@ -773,23 +785,12 @@ async def test_a_failed_restart_tries_again_and_backs_off() -> None:
         return answer
 
     bot = _bot(start, retry_in=1.0)
-    sleeps: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        await real_sleep(0)
-
-    bot_module.asyncio.sleep, saved = sleep, bot_module.asyncio.sleep  # type: ignore[assignment]
-    try:
-        await bot.restart_twitch()
-    finally:
-        bot_module.asyncio.sleep = saved  # type: ignore[assignment]
+    await bot.restart_twitch()
     assert sleeps == [2.0, 4.0, 8.0]
     assert bot._starts == 1
 
 
-@pytest.mark.usefixtures("quick_restarts")
+@pytest.mark.usefixtures("quick_restarts", "sleeps")
 async def test_backoff_resets_only_after_a_stable_run() -> None:
     import time
 
