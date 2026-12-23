@@ -169,16 +169,20 @@ class PolicyService:
             rank=max(names.values()),
         )
 
+    def channel_logins(self) -> dict[str, str]:
+        """Every known channel's login by its id. A new dict each time, so a caller may add to it."""
+        return {c.channel_id: c.login for c in self.channels()}
+
     def is_bot_admin(self, user_id: str) -> bool:
         """A bot owner (`BOT_OWNER_IDS`) or a global bot admin (`!admin add`): an admin of the web API too."""
         return user_id in self.owners or user_id in self._snapshot.global_admins
 
     def ignored_in(self, channel_id: str) -> frozenset[str]:
         """The user ids ignored in one scope (a channel, or `GLOBAL`), not counting the other."""
-        return self._snapshot.ignored.get(channel_id, frozenset())
+        return frozenset(self._snapshot.ignore_entries.get(channel_id, ()))
 
     def is_ignored(self, channel_id: str, user_id: str) -> bool:
-        return user_id in self.ignored_in(channel_id) or user_id in self.ignored_in(GLOBAL)
+        return any(self.ignore_entry(scope, user_id) is not None for scope in (channel_id, GLOBAL))
 
     def ignore_entries(self, channel_id: str) -> list[IgnoreEntry]:
         """Who is ignored in one scope (a channel, or `GLOBAL`), with who did it and why."""
@@ -199,17 +203,11 @@ class PolicyService:
         if not spec.toggleable:
             return True
         toggles, commands = self._snapshot.module_toggles, self._snapshot.command_toggles
-        if toggles.get((GLOBAL, module)) is False:
-            return False
-        if commands.get((GLOBAL, command)) is False:
+        if toggles.get((GLOBAL, module)) is False or commands.get((GLOBAL, command)) is False:
             return False
         if (channel_id, command) in commands:
             return commands[(channel_id, command)]
-        if (channel_id, module) in toggles:
-            return toggles[(channel_id, module)]
-        if (GLOBAL, module) in toggles:
-            return toggles[(GLOBAL, module)]
-        return True
+        return self.module_on(channel_id, module)
 
     def module_on(self, channel_id: str, module: str) -> bool:
         """The module toggle alone, as `is_enabled` reads it: for what runs without a command, such as a

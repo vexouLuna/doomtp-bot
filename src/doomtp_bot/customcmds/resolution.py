@@ -371,7 +371,7 @@ class CustomCommandLoader:
             return None
         try:
             body = self.service.ast_for(command, ctx.channel.prefix)
-        except (ParseError, Exception) as exc:  # a body saved by an older syntax version
+        except Exception as exc:  # a body saved by an older syntax version
             log.warning("customcmd.body_unparsable", command_id=command.id, error=repr(exc))
             return None
         name = publication.name if publication else (command.name if pack else None)

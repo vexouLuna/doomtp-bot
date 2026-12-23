@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from doomtp_bot.customcmds import params
 from doomtp_bot.lang.ast import invocations
+from doomtp_bot.storage.db import fetch_one
 
 if TYPE_CHECKING:
     from doomtp_bot.customcmds.packs import PackService
@@ -89,8 +90,8 @@ async def require_core(packs: PackService) -> bool:
 
 
 async def _signed_in(packs: PackService) -> bool:
-    async with await packs.conn.execute("SELECT 1 FROM oauth_tokens WHERE identity = 'bot'") as cur:
-        return await cur.fetchone() is not None
+    row = await fetch_one(packs.conn, "SELECT 1 FROM oauth_tokens WHERE identity = 'bot'")
+    return row is not None
 
 
 class NotASentinel(ValueError):

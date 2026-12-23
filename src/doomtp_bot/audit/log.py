@@ -25,7 +25,7 @@ from vex_platform.audit.sql import insert_sql
 from doomtp_bot.clock import now_ms
 from doomtp_bot.runtime.result import to_json
 from doomtp_bot.scopes import GLOBAL
-from doomtp_bot.storage.db import Connection, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, transaction
 
 TABLE = "public.audit_log"
 LEGACY = "bot.audit_log"
@@ -135,13 +135,14 @@ async def read_audit(
         clauses.append("action LIKE %s" if action.endswith(".") else "action = %s")
         params.append(action.replace("%", r"\%").replace("_", r"\_") + "%" if action.endswith(".") else action)
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    async with await conn.execute(
+    rows = await fetch_all(
+        conn,
         "SELECT id, scope AS channel_id, CASE WHEN actor_kind = 'user' THEN actor_id END AS actor_user_id,"
         " via, action, target, before, after, round(extract(epoch FROM at) * 1000)::bigint AS at"
         f" FROM {TABLE}{where} ORDER BY id DESC LIMIT %s",
         (*params, limit),
-    ) as cur:
-        return [dict(row) for row in await cur.fetchall()]
+    )
+    return [dict(row) for row in rows]
 
 
 def _jsonb(column: str) -> str:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -21,12 +21,12 @@ import structlog
 from doomtp_bot.audit.log import write_audit
 from doomtp_bot.clock import now_ms
 from doomtp_bot.lang import SYNTAX_VERSION
-from doomtp_bot.lang.ast import Node
+from doomtp_bot.lang.ast import Node, stores
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, ParserParams, parse
 from doomtp_bot.policy.roles import GLOBAL
 from doomtp_bot.runtime.result import CommandError, to_json
-from doomtp_bot.storage.db import Connection, Row, fetch_one, fetch_value, transaction
+from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, fetch_value, transaction
 
 if TYPE_CHECKING:
     from doomtp_bot.filters.service import FilterService
@@ -38,6 +38,9 @@ NAME_RE = re.compile(r"^(?![0-9]+$)[a-z0-9][a-z0-9_-]{0,31}$")
 # The language's own words (spec §8.2, §8.3): a command of either name could never be run (ADR-0037).
 FORM_NAMES = frozenset({"ifelse", "switch"})
 MAX_BODY_CHARS = 2000
+# Namespaces a published command can't write on its own: a channel mod grants each variable
+# by name (ADR-0010, variable-access-matrix §4).
+GRANTABLE = ("channel", "channel.chatter")
 QUOTA_PER_USER = 50
 Status = Literal["active", "deleted", "banned"]
 
@@ -63,6 +66,8 @@ class CustomCommand:
     params: tuple[dict[str, Any], ...] = ()
     #: The rank its pack sets on it (ADR-0033), when it was read as a pack member. None is everyone.
     pack_role: str | None = None
+    #: Its pack keeps it to its own bodies (ADR-0012); set like `pack_role`.
+    pack_internal: bool = False
 
     @property
     def shareable(self) -> bool:
@@ -82,6 +87,39 @@ class Publication:
 
 def new_id() -> str:
     return "cc_" + secrets.token_hex(3)
+
+
+def _check_name(name: str, what: str) -> None:
+    if not NAME_RE.match(name):
+        raise CustomCommandError(f"{what}: lowercase letters, digits, _ and -, up to 32, not only digits")
+    if name in FORM_NAMES:
+        raise CustomCommandError(f"{name} is part of the command language")
+
+
+def channel_writes(body: str, params: ParserParams) -> list[str]:
+    """The channel variables a body writes. Published, it can't write them without a grant (ADR-0010)."""
+    try:
+        node = parse(body, Context.BODY, params)
+    except ParseError:
+        return []  # a body that no longer parses is somebody else's problem to report
+    return sorted({f"{s.target.namespace}.{s.target.name}" for s in stores(node) if s.target.namespace in GRANTABLE})
+
+
+def missing_grants(
+    commands: Iterable[CustomCommand],
+    scope: str,
+    params: ParserParams,
+    granted: Callable[[str, str], frozenset[str]],
+) -> dict[str, list[str]]:
+    """By command name, what each writes that nobody granted yet in `scope`. A global publication holds no
+    grants of its own: each channel gives them."""
+    wanted: dict[str, list[str]] = {}
+    for command in commands:
+        writes = channel_writes(command.body, params)
+        held = granted(scope, command.id) if writes and scope != GLOBAL else frozenset()
+        if missing := [v for v in writes if v not in held]:
+            wanted[command.name] = missing
+    return wanted
 
 
 class CustomCommandService:
@@ -144,6 +182,7 @@ class CustomCommandService:
             status=row["status"],
             params=tuple(json.loads(row["params"] or "[]")),
             pack_role=row.get("member_role"),
+            pack_internal=bool(row.get("member_internal")),
         )
 
     _SELECT = (
@@ -175,28 +214,25 @@ class CustomCommandService:
         return self._command(row) if row else None
 
     async def owned_by(self, owner_user_id: str) -> list[CustomCommand]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             f"{self._SELECT} WHERE c.owner_user_id = %s AND c.status = 'active' ORDER BY c.name",
             (owner_user_id,),
-        ) as cur:
-            return [self._command(r) for r in await cur.fetchall()]
+        )
+        return [self._command(r) for r in rows]
 
     async def linked_by(self, user_id: str) -> list[tuple[str, CustomCommand]]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             f"{self._SELECT.replace('SELECT c.*', 'SELECT l.alias AS link_alias, c.*', 1)}"
             " JOIN custom_command_links l ON l.command_id = c.id"
             " WHERE l.user_id = %s AND c.status = 'active' ORDER BY l.alias",
             (user_id,),
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return [(r["link_alias"], self._command(r)) for r in rows]
 
     async def publications_in(self, channel_id: str) -> list[tuple[Publication, CustomCommand]]:
-        async with await self.conn.execute(
-            f"{self._SELECT_PUB} WHERE p.channel_id = %s ORDER BY p.name",
-            (channel_id,),
-        ) as cur:
-            rows = await cur.fetchall()
+        rows = await fetch_all(self.conn, f"{self._SELECT_PUB} WHERE p.channel_id = %s ORDER BY p.name", (channel_id,))
         return [(self._publication(r), self._command(r)) for r in rows]
 
     @staticmethod
@@ -211,12 +247,17 @@ class CustomCommandService:
             last_run_version=row["pub_version"],
         )
 
-    async def publications_of(self, command_id: str) -> list[Publication]:
-        """Where one command is published, under which names, active or not."""
-        async with await self.conn.execute(
-            f"{self._SELECT_PUB} WHERE c.id = %s ORDER BY p.channel_id, p.name", (command_id,)
-        ) as cur:
-            return [self._publication(r) for r in await cur.fetchall()]
+    async def publications_of(self, command_ids: Sequence[str]) -> dict[str, list[Publication]]:
+        """Where each command is published, under which names, active or not. One published nowhere is left out."""
+        rows = await fetch_all(
+            self.conn,
+            f"{self._SELECT_PUB} WHERE c.id = ANY(%s) ORDER BY p.channel_id, p.name",
+            (list(command_ids),),
+        )
+        found: dict[str, list[Publication]] = {}
+        for row in rows:
+            found.setdefault(row["id"], []).append(self._publication(row))
+        return found
 
     async def publication(self, channel_id: str, name: str) -> tuple[Publication, CustomCommand] | None:
         row = await fetch_one(
@@ -229,7 +270,13 @@ class CustomCommandService:
 
     async def publication_in_scope(self, channel_id: str, name: str) -> tuple[Publication, CustomCommand] | None:
         """This channel's publication, else one published globally (ADR-0012 derived commands)."""
-        return await self.publication(channel_id, name) or await self.publication(GLOBAL, name)
+        row = await fetch_one(
+            self.conn,
+            f"{self._SELECT_PUB} WHERE p.channel_id IN (%s, %s) AND p.name = %s AND p.status = 'active'"
+            " AND c.status = 'active' ORDER BY p.channel_id = %s LIMIT 1",
+            (channel_id, GLOBAL, name.lower(), GLOBAL),
+        )
+        return (self._publication(row), self._command(row)) if row else None
 
     async def personal(self, user_id: str, alias: str) -> CustomCommand | None:
         row = await fetch_one(
@@ -241,31 +288,42 @@ class CustomCommandService:
         return self._command(row) if row else None
 
     async def versions(self, command_id: str) -> list[tuple[int, str, int]]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT version, body, created_at FROM custom_command_versions WHERE command_id = %s ORDER BY version DESC",
             (command_id,),
-        ) as cur:
-            return [(r["version"], r["body"], r["created_at"]) for r in await cur.fetchall()]
+        )
+        return [(r["version"], r["body"], r["created_at"]) for r in rows]
 
     async def count_owned(self, owner_user_id: str) -> int:
-        row = await fetch_one(
-            self.conn,
-            "SELECT COUNT(*) AS n FROM custom_commands WHERE owner_user_id = %s AND status = 'active'",
-            (owner_user_id,),
+        return int(
+            await fetch_value(
+                self.conn,
+                "SELECT COUNT(*) FROM custom_commands WHERE owner_user_id = %s AND status = 'active'",
+                (owner_user_id,),
+            )
         )
-        return int(row["n"]) if row else 0
 
     async def usage_of(self, command_id: str) -> tuple[int, int]:
         """(links, active publications) — what an edit or delete affects."""
-        links = await fetch_one(
-            self.conn, "SELECT COUNT(*) AS n FROM custom_command_links WHERE command_id = %s", (command_id,)
+        links = await fetch_value(
+            self.conn, "SELECT COUNT(*) FROM custom_command_links WHERE command_id = %s", (command_id,)
         )
-        pubs = await fetch_one(
+        pubs = await fetch_value(
             self.conn,
-            "SELECT COUNT(*) AS n FROM custom_command_publications WHERE command_id = %s AND status = 'active'",
+            "SELECT COUNT(*) FROM custom_command_publications WHERE command_id = %s AND status = 'active'",
             (command_id,),
         )
-        return (int(links["n"]) if links else 0, int(pubs["n"]) if pubs else 0)
+        return int(links), int(pubs)
+
+    async def link_counts(self, command_ids: Sequence[str]) -> dict[str, int]:
+        """How many links each command has; one with none is left out."""
+        rows = await fetch_all(
+            self.conn,
+            "SELECT command_id, COUNT(*) AS n FROM custom_command_links WHERE command_id = ANY(%s) GROUP BY command_id",
+            (list(command_ids),),
+        )
+        return {r["command_id"]: r["n"] for r in rows}
 
     # ── writes ──────────────────────────────────────────────────────────────
     async def create(
@@ -282,10 +340,7 @@ class CustomCommandService:
         """Store a new command. `channel_id` and `prefix` are where it is written from: that channel's
         filter and command sign apply to the body."""
         name = name.lower()
-        if not NAME_RE.match(name):
-            raise CustomCommandError("command names: lowercase letters, digits, _ and -, up to 32, not only digits")
-        if name in FORM_NAMES:
-            raise CustomCommandError(f"{name} is part of the command language")
+        _check_name(name, "command names")
         self.check_body(body, name, channel_id=channel_id, prefix=prefix)
         command_id, ts = new_id(), now_ms()
         async with transaction(self.conn):  # checked under the write lock, so two creates can't both pass
@@ -399,10 +454,7 @@ class CustomCommandService:
 
     async def link(self, *, user_id: str, alias: str, command: CustomCommand, actor_via: str = "chat") -> None:
         alias = alias.lower()
-        if not NAME_RE.match(alias):
-            raise CustomCommandError("aliases: lowercase letters, digits, _ and -, up to 32, not only digits")
-        if alias in FORM_NAMES:
-            raise CustomCommandError(f"{alias} is part of the command language")
+        _check_name(alias, "aliases")
         async with transaction(self.conn):
             if await self._alias_taken(user_id, alias):
                 raise CustomCommandError(f"you already have an alias named {alias}")
@@ -441,10 +493,7 @@ class CustomCommandService:
         actor_via: str = "chat",
     ) -> Publication:
         name = name.lower()
-        if not NAME_RE.match(name):
-            raise CustomCommandError("published names: lowercase letters, digits, _ and -, up to 32, not only digits")
-        if name in FORM_NAMES:
-            raise CustomCommandError(f"{name} is part of the command language")
+        _check_name(name, "published names")
         existing = await fetch_one(
             self.conn,
             "SELECT command_id FROM custom_command_publications WHERE channel_id = %s AND name = %s",
