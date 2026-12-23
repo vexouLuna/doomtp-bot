@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from doomtp_bot.customcmds.packs import custom_modules
 from doomtp_bot.customcmds.resolution import MODULE as CUSTOM_MODULE
@@ -43,9 +43,6 @@ from doomtp_bot.runtime.variables import (
     parse_size,
 )
 from doomtp_bot.webfetch.hosts import HostEntry, HostError, HostStore
-
-if TYPE_CHECKING:
-    pass
 
 MODULE = "core_admin"
 ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")

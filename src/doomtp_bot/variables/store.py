@@ -23,7 +23,7 @@ from doomtp_bot.runtime.variables import (
     check_value_cap,
     owner_of,
 )
-from doomtp_bot.storage.db import Connection, fetch_all, fetch_one, transaction
+from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, transaction
 
 if TYPE_CHECKING:
     from doomtp_bot.runtime.context import ExecContext
@@ -59,60 +59,51 @@ def _chatter_of(key: VarKey) -> str | None:
     return getattr(key, column) if column else None
 
 
+def _entry(key: VarKey, row: Row) -> Entry:
+    return Entry(key, json.loads(row["value"]), row["updated_at"], row["updated_by"])
+
+
 class PostgresVariableStore:
     def __init__(self, conn: Connection) -> None:
         self.conn = conn
 
     async def get(self, key: VarKey) -> Any:
-        async with await self.conn.execute(
+        row = await fetch_one(
+            self.conn,
             "SELECT value FROM variables WHERE ns = %s AND key1 = %s AND key2 = %s AND key3 = %s AND name = %s",
             (key.ns, key.key1, key.key2, key.key3, key.name),
-        ) as cur:
-            row = await cur.fetchone()
+        )
         return MISSING if row is None else json.loads(row["value"])
 
     async def names_in(self, space: Space) -> set[str]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT name FROM variables WHERE ns = %s AND key1 = %s AND key2 = %s AND key3 = %s",
             (space.ns, space.key1, space.key2, space.key3),
-        ) as cur:
-            return {r["name"] for r in await cur.fetchall()}
+        )
+        return {r["name"] for r in rows}
 
     async def entries(self, space: Space) -> list[Entry]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT name, value, updated_at, updated_by FROM variables"
             " WHERE ns = %s AND key1 = %s AND key2 = %s AND key3 = %s ORDER BY name",
             (space.ns, space.key1, space.key2, space.key3),
-        ) as cur:
-            return [
-                Entry(
-                    VarKey(space.ns, space.key1, space.key2, space.key3, r["name"]),
-                    json.loads(r["value"]),
-                    r["updated_at"],
-                    r["updated_by"],
-                )
-                for r in await cur.fetchall()
-            ]
+        )
+        return [_entry(VarKey(space.ns, space.key1, space.key2, space.key3, r["name"]), r) for r in rows]
 
     async def entries_of_user(self, user_id: str, limit: int = 1000) -> list[Entry]:
         """Everything one user owns: their `chatter.*`, their `channel.chatter.*` in every channel, and the
         `publisher.*` spaces of their commands. For their own page (ADR-0026)."""
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT ns, key1, key2, key3, name, value, updated_at, updated_by FROM variables"
             " WHERE (key1 = %s AND (ns = 'chatter' OR ns LIKE 'publisher%%'))"
             " OR (ns = 'channel.chatter' AND key2 = %s)"
             " ORDER BY ns, key1, key2, key3, name LIMIT %s",
             (user_id, user_id, limit),
-        ) as cur:
-            return [
-                Entry(
-                    VarKey(r["ns"], r["key1"], r["key2"], r["key3"], r["name"]),
-                    json.loads(r["value"]),
-                    r["updated_at"],
-                    r["updated_by"],
-                )
-                for r in await cur.fetchall()
-            ]
+        )
+        return [_entry(VarKey(r["ns"], r["key1"], r["key2"], r["key3"], r["name"]), r) for r in rows]
 
     async def rows(
         self, ns: str, *, match: dict[str, str], name: str | None = None, limit: int = 100, offset: int = 0
@@ -132,15 +123,7 @@ class PostgresVariableStore:
             f" WHERE {' AND '.join(where)} ORDER BY name, key1, key2, key3 LIMIT %s OFFSET %s",
             (*params, limit, offset),
         )
-        return [
-            Entry(
-                VarKey(ns, r["key1"], r["key2"], r["key3"], r["name"]),
-                json.loads(r["value"]),
-                r["updated_at"],
-                r["updated_by"],
-            )
-            for r in rows
-        ]
+        return [_entry(VarKey(ns, r["key1"], r["key2"], r["key3"], r["name"]), r) for r in rows]
 
     async def top(self, ns: str, key1: str, key2: str, name: str, limit: int = 10) -> list[tuple[str, Any]]:
         """Leaderboard over the chatter-keyed column of a space prefix, numeric values only, highest first."""

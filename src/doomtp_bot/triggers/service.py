@@ -26,7 +26,7 @@ from doomtp_bot.lang.parser import Context, ParserParams, parse
 from doomtp_bot.patterns import PatternError, compile_pattern, search
 from doomtp_bot.policy.roles import BUILTIN_RANKS, GLOBAL
 from doomtp_bot.runtime.spec import LogLevel
-from doomtp_bot.storage.db import Connection, fetch_value, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_one, fetch_value, transaction
 from doomtp_bot.triggers.cron import Cron, CronError, parse_cron
 
 if TYPE_CHECKING:
@@ -159,12 +159,16 @@ class Trigger:
         return str(self.schedule.get("cron", ""))
 
 
+def _unit_seconds(text: str) -> int | None:
+    match = re.fullmatch(r"(\d+)\s*([smh]?)", text.strip().lower())
+    return None if match is None else int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[match[2]]
+
+
 def parse_duration(text: str) -> int:
     """A cooldown: `0`, `30`, `30s`, `2m`, `1h` → seconds, up to 24h. Raises TriggerError."""
-    match = re.fullmatch(r"(\d+)\s*([smh]?)", text.strip().lower())
-    if match is None:
+    seconds = _unit_seconds(text)
+    if seconds is None:
         raise TriggerError("a cooldown looks like 0, 30s, 2m or 1h")
-    seconds = int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
     if seconds > MAX_COOLDOWN_S:
         raise TriggerError("a cooldown is at most 24h")
     return seconds
@@ -190,16 +194,31 @@ def check_timer_interval(schedule: dict[str, Any] | None) -> int:
     return every
 
 
+def check_cron(schedule: dict[str, Any] | None) -> Cron:
+    """A cron trigger's schedule, parsed. Raises TriggerError."""
+    try:
+        return parse_cron(str((schedule or {}).get("cron", "")))
+    except CronError as exc:
+        raise TriggerError(str(exc)) from exc
+
+
+def check_shape(type_: str, match: dict[str, Any] | None, schedule: dict[str, Any] | None) -> None:
+    """What the trigger's type needs: a listener's regex, a timer's interval or a cron's schedule."""
+    if type_ == "listener":
+        compile_listener(str((match or {}).get("regex", "")))
+    if type_ == "timer":
+        check_timer_interval(schedule)
+    if type_ == "cron":
+        check_cron(schedule)
+
+
 def check_pack_schedule(type_: str, schedule: dict[str, Any] | None) -> None:
     """A pack's timer or cron fires at most every 15 minutes, wherever the pack is (ADR-0032)."""
     schedule = schedule or {}
     if type_ == "timer" and check_timer_interval(schedule) < MIN_PACK_EVERY_S:
         raise TriggerError("a pack's timer runs every 15m or less often")
     if type_ == "cron":
-        try:
-            cron = parse_cron(str(schedule.get("cron", "")))
-        except CronError as exc:
-            raise TriggerError(str(exc)) from exc
+        cron = check_cron(schedule)
         # The minutes of the day it fires on, around the clock: the smallest gap is how often it can fire.
         times = sorted(h * 60 + m for h in cron.hour for m in cron.minute)
         gaps = [b - a for a, b in zip(times, times[1:], strict=False)] + [times[0] + 1440 - times[-1]]
@@ -209,10 +228,9 @@ def check_pack_schedule(type_: str, schedule: dict[str, Any] | None) -> None:
 
 def parse_every(text: str) -> int:
     """`15m`, `90s`, `2h` → seconds. Raises TriggerError."""
-    match = re.fullmatch(r"(\d+)\s*([smh]?)", text.strip().lower())
-    if match is None:
+    seconds = _unit_seconds(text)
+    if seconds is None:
         raise TriggerError("interval looks like 90s, 15m or 2h")
-    seconds = int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
     if not MIN_TIMER_EVERY_S <= seconds <= MAX_TIMER_EVERY_S:
         raise TriggerError(f"interval must be between {MIN_TIMER_EVERY_S}s and 24h")
     return seconds
@@ -239,6 +257,10 @@ def match_fields(pattern: Pattern, text: str) -> dict[str, Any] | None:
         fields[str(index)] = value if value is not None else ""
     fields.update({name: value or "" for name, value in found.groupdict().items()})
     return fields
+
+
+def _runs_as(trigger: Trigger, type_: str) -> bool:
+    return trigger.type == type_ and trigger.enabled
 
 
 def _plain(value: Any) -> Any:
@@ -274,57 +296,61 @@ class TriggerService:
         pack_scopes: dict[str, set[str]] = {}
         listeners: dict[int, Pattern] = {}
         crons: dict[int, Cron] = {}
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT p.pack_id, p.channel_id FROM custom_command_pack_publications p"
-            " JOIN custom_command_packs k ON k.id = p.pack_id WHERE p.status = 'active' AND k.status = 'active'"
-        ) as cur:
-            for row in await cur.fetchall():
-                pack_scopes.setdefault(row["pack_id"], set()).add(row["channel_id"])
-        async with await self.conn.execute(
+            " JOIN custom_command_packs k ON k.id = p.pack_id WHERE p.status = 'active' AND k.status = 'active'",
+        )
+        for row in rows:
+            pack_scopes.setdefault(row["pack_id"], set()).add(row["channel_id"])
+        rows = await fetch_all(
+            self.conn,
             "SELECT t.*, k.name AS pack_name FROM triggers t LEFT JOIN custom_command_packs k ON k.id = t.pack_id"
-            " WHERE t.pack_id IS NULL OR k.status = 'active' ORDER BY t.id"
-        ) as cur:
-            for row in await cur.fetchall():
-                trigger = Trigger(
-                    id=row["id"],
-                    channel_id=row["channel_id"],
-                    type=row["type"],
-                    match=json.loads(row["match"] or "{}"),
-                    schedule=json.loads(row["schedule"] or "{}"),
-                    expr=row["expr"],
-                    run_as_rank=row["run_as_rank"],
-                    enabled=bool(row["enabled"]),
-                    log_level=LogLevel(row["log_level"]),
-                    created_by=row["created_by"],
-                    pack=row["pack_name"],
-                    pack_key=row["pack_key"] or "",
-                    pack_id=row["pack_id"],
-                    cooldown_s=row["cooldown_s"],
-                    user_cooldown_s=row["user_cooldown_s"],
-                )
-                if trigger.pack is not None:
-                    pack_triggers.append(trigger)
-                else:
-                    by_channel.setdefault(trigger.channel_id, []).append(trigger)
-                if trigger.type == "listener" and trigger.enabled:
-                    try:
-                        listeners[trigger.id] = compile_listener(trigger.regex)
-                    except TriggerError:
-                        log.warning("trigger.bad_listener", trigger=trigger.id)
-                if trigger.type == "cron" and trigger.enabled:
-                    try:
-                        crons[trigger.id] = parse_cron(trigger.cron)
-                    except CronError:
-                        log.warning("trigger.bad_cron", trigger=trigger.id)
+            " WHERE t.pack_id IS NULL OR k.status = 'active' ORDER BY t.id",
+        )
+        for row in rows:
+            trigger = Trigger(
+                id=row["id"],
+                channel_id=row["channel_id"],
+                type=row["type"],
+                match=json.loads(row["match"] or "{}"),
+                schedule=json.loads(row["schedule"] or "{}"),
+                expr=row["expr"],
+                run_as_rank=row["run_as_rank"],
+                enabled=bool(row["enabled"]),
+                log_level=LogLevel(row["log_level"]),
+                created_by=row["created_by"],
+                pack=row["pack_name"],
+                pack_key=row["pack_key"] or "",
+                pack_id=row["pack_id"],
+                cooldown_s=row["cooldown_s"],
+                user_cooldown_s=row["user_cooldown_s"],
+            )
+            if trigger.pack is not None:
+                pack_triggers.append(trigger)
+            else:
+                by_channel.setdefault(trigger.channel_id, []).append(trigger)
+            if trigger.type == "listener" and trigger.enabled:
+                try:
+                    listeners[trigger.id] = compile_listener(trigger.regex)
+                except TriggerError:
+                    log.warning("trigger.bad_listener", trigger=trigger.id)
+            if trigger.type == "cron" and trigger.enabled:
+                try:
+                    crons[trigger.id] = parse_cron(trigger.cron)
+                except CronError:
+                    log.warning("trigger.bad_cron", trigger=trigger.id)
         self._by_channel, self._listeners, self._crons = by_channel, listeners, crons
         self._pack_triggers = pack_triggers
         self._pack_scopes = {pack_id: frozenset(scopes) for pack_id, scopes in pack_scopes.items()}
 
-    def _packs_in(self, channel_id: str) -> list[Trigger]:
+    def _packs_in(self, channel_id: str, type_: str | None = None) -> list[Trigger]:
         """The pack triggers that apply here (ADR-0029), as copies carrying this channel's id: the pack is
-        published here or globally, and its module is on here."""
+        published here or globally, and its module is on here. With `type_`, only the enabled ones of it."""
         found: list[Trigger] = []
         for trigger in self._pack_triggers:
+            if type_ is not None and not _runs_as(trigger, type_):  # first: every chat line comes through here
+                continue
             scopes = self._pack_scopes.get(trigger.pack_id or "", frozenset())
             if GLOBAL not in scopes and channel_id not in scopes:
                 continue
@@ -333,18 +359,23 @@ class TriggerService:
             found.append(dataclasses.replace(trigger, channel_id=channel_id))
         return found
 
-    def _every_channel(self) -> list[Trigger]:
-        """Every channel's own triggers, and each pack trigger once per active channel it applies in."""
-        found = [t for group in self._by_channel.values() for t in group]
+    def _every_channel(self, type_: str) -> list[Trigger]:
+        """Every channel's own enabled triggers of this type, and each pack one once per active channel it
+        applies in."""
+        found = [t for group in self._by_channel.values() for t in group if _runs_as(t, type_)]
         if self._pack_triggers and self.scope is not None:
             for settings in self.scope.channels():
                 if settings.active:
-                    found.extend(self._packs_in(settings.channel_id))
+                    found.extend(self._packs_in(settings.channel_id, type_))
         return found
 
     def in_channel(self, channel_id: str) -> list[Trigger]:
         """The channel's own triggers, then the pack triggers that apply here (marked by `pack`)."""
         return [*self._by_channel.get(channel_id, ()), *self._packs_in(channel_id)]
+
+    def get(self, channel_id: str, trigger_id: int) -> Trigger | None:
+        """One of `in_channel`'s triggers, by id."""
+        return next((t for t in self.in_channel(channel_id) if t.id == trigger_id), None)
 
     def pack_triggers(self, pack_id: str) -> list[Trigger]:
         """A pack's triggers as stored, with channel `*`, wherever they apply."""
@@ -354,14 +385,15 @@ class TriggerService:
         return next((t for t in self._pack_triggers if t.pack_id == pack_id and t.pack_key == key), None)
 
     def of_type(self, channel_id: str, type_: str) -> list[Trigger]:
-        return [t for t in self.in_channel(channel_id) if t.type == type_ and t.enabled]
+        own = [t for t in self._by_channel.get(channel_id, ()) if _runs_as(t, type_)]
+        return own + self._packs_in(channel_id, type_)
 
     def timers(self) -> list[Trigger]:
-        return [t for t in self._every_channel() if t.type == "timer" and t.enabled]
+        return self._every_channel("timer")
 
     def crons(self) -> list[Trigger]:
         """Cron triggers with a schedule that parsed — the scheduler walks these every tick."""
-        return [t for t in self._every_channel() if t.type == "cron" and t.enabled and t.id in self._crons]
+        return [t for t in self._every_channel("cron") if t.id in self._crons]
 
     def cron_for(self, trigger_id: int) -> Cron | None:
         return self._crons.get(trigger_id)
@@ -472,15 +504,7 @@ class TriggerService:
             "user_cooldown_s": current.user_cooldown_s if user_cooldown_s is None else user_cooldown_s,
         }
         check_cooldowns(current.type, new["cooldown_s"], new["user_cooldown_s"])
-        if current.type == "listener":
-            compile_listener(str(new["match"].get("regex", "")))
-        if current.type == "timer":
-            check_timer_interval(new["schedule"])
-        if current.type == "cron":
-            try:
-                parse_cron(str(new["schedule"].get("cron", "")))
-            except CronError as exc:
-                raise TriggerError(str(exc)) from exc
+        check_shape(current.type, new["match"], new["schedule"])
         if expr is not None:
             context = Context.LISTENER if current.type == "listener" else Context.TRIGGER
             self._check_expression(channel_id, expr, context, prefix)
@@ -554,12 +578,10 @@ class TriggerService:
     def _own(self, channel_id: str, trigger_id: int) -> Trigger | None:
         """The channel's own trigger with this id. A pack trigger that applies here raises
         `PackTriggerError`: chat and the API can't change it (ADR-0029)."""
-        for trigger in self.in_channel(channel_id):
-            if trigger.id == trigger_id:
-                if trigger.pack is not None:
-                    raise PackTriggerError(trigger)
-                return trigger
-        return None
+        trigger = self.get(channel_id, trigger_id)
+        if trigger is not None and trigger.pack is not None:
+            raise PackTriggerError(trigger)
+        return trigger
 
     def _check(
         self,
@@ -572,15 +594,7 @@ class TriggerService:
     ) -> None:
         if type_ not in TRIGGER_TYPES:
             raise TriggerError(f"type must be one of: {', '.join(TRIGGER_TYPES)}")
-        if type_ == "listener":
-            compile_listener(str((match or {}).get("regex", "")))
-        if type_ == "timer":
-            check_timer_interval(schedule)
-        if type_ == "cron":
-            try:
-                parse_cron(str((schedule or {}).get("cron", "")))
-            except CronError as exc:
-                raise TriggerError(str(exc)) from exc
+        check_shape(type_, match, schedule)
         self._check_expression(channel_id, expr, Context.LISTENER if type_ == "listener" else Context.TRIGGER, prefix)
 
     # ── pack triggers (ADR-0029, ADR-0032) ──────────────────────────────────
@@ -745,11 +759,12 @@ class TriggerService:
     ) -> list[str]:
         """Delete the pack's triggers whose key isn't in `keep`. Returns the keys removed."""
         async with transaction(self.conn):
-            async with await self.conn.execute(
+            rows = await fetch_all(
+                self.conn,
                 "DELETE FROM triggers WHERE pack_id = %s AND NOT (pack_key = ANY(%s)) RETURNING pack_key",
                 (pack_id, list(keep)),
-            ) as cur:
-                removed = [row["pack_key"] for row in await cur.fetchall()]
+            )
+            removed = [row["pack_key"] for row in rows]
             for key in removed:
                 await write_audit(
                     self.conn,
@@ -769,10 +784,9 @@ class TriggerService:
         """Insert or update the pack's row for `key` with `wanted`'s columns. True when anything changed."""
         columns = {k: json.dumps(v) if k in ("match", "schedule") else v for k, v in wanted.items()}
         async with transaction(self.conn):
-            async with await self.conn.execute(
-                "SELECT * FROM triggers WHERE pack_id = %s AND pack_key = %s", (pack_id, key)
-            ) as cur:
-                row = await cur.fetchone()
+            row = await fetch_one(
+                self.conn, "SELECT * FROM triggers WHERE pack_id = %s AND pack_key = %s", (pack_id, key)
+            )
             if row is not None and all(row[k] == v for k, v in columns.items()):
                 return False
             if row is None:
