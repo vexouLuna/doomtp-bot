@@ -11,7 +11,6 @@ import pytest
 
 from doomtp_bot.api.keys import ApiKeyService
 from doomtp_bot.api.sessions import SESSION_COOKIE
-from doomtp_bot.policy.repository import Actor
 from doomtp_bot.twitch.auth import OAuthError
 from doomtp_bot.twitch.signin import REFRESH_S, TokenRevoked, VexAuthHttp, VexSignIn
 from tests.test_api_data import (  # noqa: F401  (fixtures)
@@ -20,7 +19,7 @@ from tests.test_api_data import (  # noqa: F401  (fixtures)
     app_and_keys,
     client,
 )
-from tests.test_api_signin import OWN_ID, OWN_LOGIN, PARTED_ID, error_of
+from tests.test_api_signin import OWN_ID, OWN_LOGIN, PARTED_ID, error_of, seed_channels, sign_in
 
 MOD_ID = "300"
 USERS = {"mod": (MOD_ID, "mod"), "owner": ("1", "owner"), "nobody": ("9", "nobody")}
@@ -58,10 +57,7 @@ class FakeVexHttp:
 async def vex(app_and_keys: tuple[Any, ApiKeyService]) -> dict[str, Any]:
     app = app_and_keys[0]
     policy = app.state.policy
-    await policy.mutate(lambda repo: repo.ensure_channel(OWN_ID, OWN_LOGIN, Actor(None, "test")))
-    await policy.mutate(lambda repo: repo.ensure_channel(PARTED_ID, "gone", Actor(None, "test")))
-    await policy.mutate(lambda repo: repo.set_channel_field(PARTED_ID, "active", False, Actor(None, "test")))
-    policy.owners = frozenset({"1"})
+    await seed_channels(policy)
     now = [1000.0]
     http = FakeVexHttp()
     app.state.twitch_signin = VexSignIn(
@@ -73,12 +69,6 @@ async def vex(app_and_keys: tuple[Any, ApiKeyService]) -> dict[str, Any]:
         clock=lambda: now[0],
     )
     return {"http": http, "now": now}
-
-
-async def sign_in(client: httpx.AsyncClient, code: str, next_path: str | None = None) -> httpx.Response:
-    started = await client.get("/auth/admin/login", params={"next": next_path} if next_path else {})
-    state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
-    return await client.get("/auth/admin/callback", params={"code": code, "state": state})
 
 
 async def test_login_goes_to_vex_auth_with_the_scope(client: httpx.AsyncClient, vex: dict[str, Any]) -> None:
