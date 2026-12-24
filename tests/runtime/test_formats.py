@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from doomtp_bot.runtime import formats
+from doomtp_bot.runtime import executor, formats
 from doomtp_bot.runtime.ops import ExprError
 from doomtp_bot.runtime.result import Code, ErrorCode
 from tests.runtime.helpers import make_runtime, run
@@ -60,11 +60,11 @@ async def test_duration_stays_the_cast_and_human_formats_it() -> None:
     assert r.send == "5400 1h 30m"
 
 
-async def test_bot_uptime_duration_formats_through_echo() -> None:
+async def test_bot_uptime_duration_formats_through_echo(monkeypatch: pytest.MonkeyPatch) -> None:
     """`{$bot.uptime:duration}` formats like `format duration`, with `/me` and the emoji intact."""
+    monkeypatch.setattr(executor, "uptime_s", lambda: 3725)  # a real one on the minute has no seconds to show
     r = await run(make_runtime(), "!echo /me ❤️‍🩹 {$bot.uptime:duration}")
-    assert r.send is not None and r.send.startswith("/me ❤️‍🩹 ") and r.send.endswith("s")
-    assert not r.send.rsplit(" ", 1)[1].isdigit()
+    assert r.send == "/me ❤️‍🩹 1h 2m 5s"
 
 
 @pytest.mark.parametrize("kind", formats.KINDS)

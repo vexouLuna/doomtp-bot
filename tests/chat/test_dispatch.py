@@ -247,8 +247,9 @@ async def test_logins_follow_twitch_by_id_at_startup(h: Harness) -> None:
         asked.append(list(ids))
         return {"100": "DoomTP_New"}
 
+    known = [c.channel_id for c in h.policy.channels()]  # before the sync: its reload may order them anew
     await h.channels.sync_logins(lookup)
-    assert asked == [[c.channel_id for c in h.policy.channels()]]
+    assert asked == [known] and CHANNEL_ID in known
     renamed = h.policy.channel_by_login("doomtp_new")
     assert renamed is not None and renamed.channel_id == CHANNEL_ID
     for sql in (
