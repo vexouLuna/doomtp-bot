@@ -49,7 +49,7 @@ from doomtp_bot.filters.service import FilterService
 from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.modules import builtin_registry
 from doomtp_bot.policy.roles import GLOBAL, MODERATOR_RANK
-from doomtp_bot.storage.db import Connection, check_schema, configure_event_loop, connect, fetch_value
+from doomtp_bot.storage.db import Connection, check_schema, configure_event_loop, connect, fetch_one, fetch_value
 from doomtp_bot.storage.schema import SchemaMismatch
 from doomtp_bot.triggers.service import TriggerError, TriggerService
 
@@ -674,7 +674,7 @@ async def _install(
     stored = await packs.members(pack.id) if pack is not None else []
     members = {c.name for c in stored}
     roles = {c.name: c.pack_role or "everyone" for c in stored}
-    internal = await packs.internal_names(pack.id) if pack is not None else set()
+    internal = {c.name for c in stored if c.pack_internal}
 
     for derived in derived_commands:
         command = await commands.by_owner(owner_user_id, derived.name)
@@ -734,8 +734,7 @@ async def _install(
 
 async def bot_account(conn: Connection) -> tuple[str, str] | None:
     """The bot's own account, which is who these commands come from."""
-    async with await conn.execute("SELECT user_id, login FROM oauth_tokens WHERE identity = 'bot'") as cur:
-        row = await cur.fetchone()
+    row = await fetch_one(conn, "SELECT user_id, login FROM oauth_tokens WHERE identity = 'bot'")
     return (row["user_id"], row["login"]) if row else None
 
 

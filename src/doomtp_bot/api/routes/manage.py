@@ -8,7 +8,6 @@ service, so the audit log reads the same, only with the caller's `via`.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,13 +15,14 @@ from pydantic import BaseModel, Field
 
 from doomtp_bot.api import deps
 from doomtp_bot.api.access import ADMIN_WRITE, PERSONAL_WRITE, READ, WRITE, Caller, check_setting_role
-from doomtp_bot.api.routes.data import _channel, _policy
+from doomtp_bot.api.routes.data import _channel, _policy, _twitch_user
 from doomtp_bot.api.routes.triggers import _trigger_json
 from doomtp_bot.clock import now_ms
 from doomtp_bot.lang import SYNTAX_VERSION
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, parse, parse_template
 from doomtp_bot.moderation.automod import MAX_TIMEOUT_S
+from doomtp_bot.modules.core_admin import ECHO_NAME_RE, ROLE_NAME_RE, SCOPE_RE
 from doomtp_bot.policy.roles import (
     BUILTIN_RANKS,
     CUSTOM_RANK_MAX,
@@ -38,10 +38,6 @@ from doomtp_bot.runtime.variables import VAR_NAME_RE, VariableError, VarKey, Wri
 
 router = APIRouter(prefix="/api/v1", tags=["manage"])
 
-# The same rules as the chat commands (modules/core_admin.py).
-ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-SCOPE_RE = re.compile(r"^(channel|module:[a-z0-9_]+|command:[a-z0-9][a-z0-9_-]*)$")
-ECHO_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 CallbackKind = Literal["on_cooldown", "on_denied"]
 
 
@@ -176,9 +172,7 @@ async def add_role_member(
     role = _role_here(request, settings, name)
     if not _manageable(role, settings, caller, caller.rank_in(policy, settings.login)):
         raise HTTPException(status_code=403, detail=f"you can't manage {role.name}")
-    found = await deps.twitch(request).resolve_user(user)
-    if found is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {user}")
+    found = await _twitch_user(request, user)
     expires = None if body.duration_s is None else now_ms() + body.duration_s * 1000
     await policy.mutate(
         lambda repo: repo.add_member(
@@ -196,9 +190,7 @@ async def remove_role_member(
     role = _role_here(request, settings, name)
     if not _manageable(role, settings, caller, caller.rank_in(policy, settings.login)):
         raise HTTPException(status_code=403, detail=f"you can't manage {role.name}")
-    found = await deps.twitch(request).resolve_user(user)
-    if found is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {user}")
+    found = await _twitch_user(request, user)
     removed = await policy.mutate(
         lambda repo: repo.remove_member(role.id, settings.channel_id, role.name, found["id"], caller.actor)
     )

@@ -315,6 +315,30 @@ async def test_a_global_pack_reaches_every_channel(h: Harness) -> None:
     assert await h.say("bob", "!hit", channel=OTHER_CHANNEL) is None  # a channel can still opt out
 
 
+async def test_a_channels_pack_wins_over_a_global_one(h: Harness) -> None:
+    for who, body, scope in (("owner", "global hit", " global"), ("alice", "local hit", "")):
+        await h.say(who, f"!cc add hit echo {body}")
+        await h.say(who, "!cc pack create blackjack")
+        await h.say(who, "!cc pack add blackjack hit")
+        await h.say(who, "!cc pack share blackjack on")
+        publisher, name = ("owner", "blackjack") if scope else ("mod", "@alice blackjack")
+        assert (await h.run(publisher, f"!cc publish pack {name}{scope}")).result.ok
+    assert await h.say("bob", "!hit") == "local hit"
+    assert await h.say("bob", "!hit", channel=OTHER_CHANNEL) == "global hit"
+
+
+async def test_usage_is_read_for_several_commands_at_once(h: Harness) -> None:
+    hit, stand, idle = [await h.add("alice", name, "echo x") for name in ("hit", "stand", "idle")]
+    await h.service.link(user_id=USERS["bob"]["id"], alias="mine", command=hit)
+    for command, name in ((stand, "zed"), (stand, "act"), (hit, "hit")):
+        await h.service.publish(channel_id=CHANNEL_ID, name=name, command=command, published_by="300")
+    ids = [hit.id, stand.id, idle.id]
+    links = await h.service.link_counts(ids)
+    assert links == {i: links_ for i in ids if (links_ := (await h.service.usage_of(i))[0])}
+    published = await h.service.publications_of(ids)
+    assert {i: [p.name for p in found] for i, found in published.items()} == {hit.id: ["hit"], stand.id: ["act", "zed"]}
+
+
 async def test_primitives_always_win(h: Harness) -> None:
     await h.say("owner", "!cc add random echo not a number")
     await h.say("owner", "!cc publish random global")

@@ -19,6 +19,8 @@ Writes are audited as the caller: `via="api"`, or `via="web"` with the user's id
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterable
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -51,7 +53,7 @@ from doomtp_bot.policy.roles import BOT_ADMIN_RANK, GLOBAL
 from doomtp_bot.policy.service import PolicyService
 from doomtp_bot.policy.settings import CHANNEL_SETTINGS
 from doomtp_bot.policy.snapshot import ChannelSettings
-from doomtp_bot.runtime.spec import CommandSpec
+from doomtp_bot.runtime.spec import CommandSpec, Param
 
 router = APIRouter(prefix="/api/v1", tags=["data"])
 
@@ -200,10 +202,8 @@ async def get_channel(request: Request, login: str, caller: Caller = READ) -> di
 @router.post("/channels", status_code=201)
 async def join_channel(request: Request, body: JoinRequest, caller: Caller = ADMIN_WRITE) -> dict[str, Any]:
     """Join a channel by login. The same path `!join` takes, including the EventSub subscriptions."""
-    channels, twitch = deps.channels(request), deps.twitch(request)
-    user = await twitch.resolve_user(body.login)
-    if user is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {body.login}")
+    channels = deps.channels(request)
+    user = await _twitch_user(request, body.login)
     try:
         failed = await channels.join(user["id"], user["name"], caller.actor, rejoin=body.rejoin)
     except ChannelBanned as exc:
@@ -321,6 +321,14 @@ async def toggle_module(
     return {"module": module, "enabled": enabled}
 
 
+async def _modules_json(request: Request, scope: str) -> list[dict[str, Any]]:
+    policy = _policy(request)
+    return [
+        {"module": m, "enabled": policy.is_enabled(scope, s), "toggleable": s.toggleable, "kind": kind}
+        for m, (s, kind) in sorted((await _module_specs(request, scope)).items())
+    ]
+
+
 # ADR-0012
 @router.get("/channels/{login}/modules")
 async def list_modules(request: Request, login: str, caller: Caller = READ) -> dict[str, Any]:
@@ -331,19 +339,8 @@ async def list_modules(request: Request, login: str, caller: Caller = READ) -> d
     there are any. `enabled` follows the rules chat applies: this channel's toggle, then the global one,
     then on. Turn any of them off with `PUT …/modules/{module}`, as `!module disable` does in chat.
     """
-    settings, policy = _channel(request, login), _policy(request)
-    specs = await _module_specs(request, settings.channel_id)
-    return {
-        "modules": [
-            {
-                "module": m,
-                "enabled": policy.is_enabled(settings.channel_id, s),
-                "toggleable": s.toggleable,
-                "kind": kind,
-            }
-            for m, (s, kind) in sorted(specs.items())
-        ]
-    }
+    settings = _channel(request, login)
+    return {"modules": await _modules_json(request, settings.channel_id)}
 
 
 class IgnoreBody(BaseModel):
@@ -358,6 +355,14 @@ def _check_bot_wide(caller: Caller) -> None:
     the channel in the path, and a moderator can't reach a global entry through it."""
     if not caller.is_admin:
         raise HTTPException(status_code=403, detail="only an admin can change a bot-wide ignore")
+
+
+async def _twitch_user(request: Request, login: str) -> dict[str, str]:
+    """The Twitch user with this login. 404 when there is none."""
+    user = await deps.twitch(request).resolve_user(login)
+    if user is None:
+        raise HTTPException(status_code=404, detail=f"no Twitch user named {login}")
+    return user
 
 
 async def _login_of(request: Request, user_id: str | None, known: dict[str, str]) -> str | None:
@@ -376,18 +381,26 @@ async def _login_of(request: Request, user_id: str | None, known: dict[str, str]
     return known.get(user_id)
 
 
+async def _logins_for(request: Request, user_ids: Iterable[str | None], known: dict[str, str]) -> dict[str, str | None]:
+    """`_login_of` for a page's worth of ids: each looked up once, all at the same time."""
+    ids = sorted({uid for uid in user_ids if uid is not None})
+    found = await asyncio.gather(*(_login_of(request, uid, known) for uid in ids))
+    return dict(zip(ids, found, strict=True))
+
+
 async def _ignored_json(request: Request, scope: str) -> list[dict[str, Any]]:
     policy = _policy(request)
-    known = {c.channel_id: c.login for c in policy.channels()}
+    known = policy.channel_logins()
     for s in (scope, GLOBAL):
         known.update({e.user_id: e.user_login for e in policy.ignore_entries(s) if e.user_login})
+    logins = await _logins_for(request, (e.added_by for e in policy.ignore_entries(scope)), known)
     return [
         {
             "user_id": e.user_id,
             "login": e.user_login,
             "reason": e.reason,
             "added_by": e.added_by,
-            "added_by_login": await _login_of(request, e.added_by, known),
+            "added_by_login": logins.get(e.added_by) if e.added_by else None,
             "added_at": e.added_at,
         }
         for e in sorted(policy.ignore_entries(scope), key=lambda e: (e.user_login or "", e.user_id))
@@ -414,9 +427,7 @@ async def add_ignored(request: Request, login: str, body: IgnoreBody, caller: Ca
     if body.everywhere:
         _check_bot_wide(caller)
     settings, policy = _channel(request, login), _policy(request)
-    user = await deps.twitch(request).resolve_user(body.login)
-    if user is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {body.login}")
+    user = await _twitch_user(request, body.login)
     scope = GLOBAL if body.everywhere else settings.channel_id
     await policy.mutate(
         lambda repo: repo.set_ignored(scope, user["id"], user["name"], True, caller.actor, reason=body.reason)
@@ -651,6 +662,20 @@ async def reset_command(request: Request, login: str, name: str, caller: Caller 
 
 
 # ── custom commands (ADR-0009 action item 5) ────────────────────────────────
+def params_json(params: Iterable[Param]) -> list[dict[str, Any]]:
+    return [
+        {
+            "position": p.position,
+            "name": p.name,
+            "type": p.type,
+            "required": p.required,
+            "description": p.description,
+            "choices": list(p.choices),
+        }
+        for p in params
+    ]
+
+
 def _custom_json(command: Any) -> dict[str, Any]:
     return {
         "id": command.id,
@@ -660,17 +685,7 @@ def _custom_json(command: Any) -> dict[str, Any]:
         "body": command.body,
         "version": command.version,
         "shareable": command.shareable,
-        "params": [
-            {
-                "position": p.position,
-                "name": p.name,
-                "type": p.type,
-                "required": p.required,
-                "description": p.description,
-                "choices": list(p.choices),
-            }
-            for p in to_params(command.params)
-        ],
+        "params": params_json(to_params(command.params)),
         "data": returns(command.body),  # what {_N} holds afterwards, read from the body's `result` stages
     }
 
@@ -683,10 +698,7 @@ async def custom_commands(request: Request, owner: str | None = Query(default=No
     if owner is None:
         published = await service.publications_in(GLOBAL)
         return {"commands": [{**_custom_json(c), "published_as": p.name} for p, c in published]}
-    twitch = deps.twitch(request)
-    user = await twitch.resolve_user(owner)
-    if user is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {owner}")
+    user = await _twitch_user(request, owner)
     owned = await service.owned_by(user["id"])
     return {"commands": [_custom_json(c) for c in owned if c.shareable]}
 

@@ -17,26 +17,27 @@ from pydantic import BaseModel, Field
 from doomtp_bot.api import deps
 from doomtp_bot.api.access import PERSONAL_READ, PERSONAL_WRITE, Caller, check_setting_role
 from doomtp_bot.api.routes.data import MAX_ROWS, _channel, _custom_json, _policy
-from doomtp_bot.api.routes.manage import ValueBody, _filter_check, commit
+from doomtp_bot.api.routes.manage import ValueBody, _filter_check, _var_key, commit
 from doomtp_bot.api.routes.variables import _limits_json
 from doomtp_bot.customcmds import params
 from doomtp_bot.customcmds.packs import Pack, PackService, SystemPackError
-from doomtp_bot.customcmds.service import CustomCommand, CustomCommandError, CustomCommandService
-from doomtp_bot.lang.ast import stores
-from doomtp_bot.lang.errors import ParseError
-from doomtp_bot.lang.parser import DEFAULT_PREFIX, Context, parse
+from doomtp_bot.customcmds.service import (
+    CustomCommand,
+    CustomCommandError,
+    CustomCommandService,
+    channel_writes,
+    missing_grants,
+)
+from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.policy.roles import GLOBAL
 from doomtp_bot.policy.snapshot import ChannelSettings
 from doomtp_bot.runtime.values import MISSING, render
-from doomtp_bot.runtime.variables import VariableError, WriteOp, key_for
-from doomtp_bot.storage.db import outside
+from doomtp_bot.runtime.variables import WriteOp
+from doomtp_bot.storage.db import fetch_all, outside
 from doomtp_bot.triggers.service import MAX_COOLDOWN_S, Trigger, TriggerError, TriggerService
 from doomtp_bot.variables.store import Entry
 
 router = APIRouter(prefix="/api/v1", tags=["commands"])
-
-# Namespaces a published command can't write on its own; a channel mod grants each variable (ADR-0010).
-GRANTABLE = ("channel", "channel.chatter")
 
 
 def _commands(request: Request) -> CustomCommandService:
@@ -77,30 +78,28 @@ async def _own(request: Request, user_id: str, name: str) -> CustomCommand:
     return found
 
 
-def _logins(request: Request) -> dict[str, str]:
-    return {c.channel_id: c.login for c in _policy(request).channels()}
-
-
 # ── my commands ─────────────────────────────────────────────────────────────
 @router.get("/me/custom-commands")
 async def my_commands(request: Request, caller: Caller = PERSONAL_READ) -> dict[str, Any]:
     """`cc list`, with where each command is published and how many use it."""
     user_id, _ = _me(caller)
-    service, logins = _commands(request), _logins(request)
+    service, logins = _commands(request), _policy(request).channel_logins()
+    commands = await service.owned_by(user_id)
+    ids = [c.id for c in commands]
+    links, published = await service.link_counts(ids), await service.publications_of(ids)
     owned: list[dict[str, Any]] = []
-    for command in await service.owned_by(user_id):
-        links, _count = await service.usage_of(command.id)
+    for command in commands:
         owned.append(
             {
                 **_custom_json(command),
-                "links": links,
+                "links": links.get(command.id, 0),
                 "publications": [
                     {
                         "channel": "global" if p.channel_id == GLOBAL else logins.get(p.channel_id, p.channel_id),
                         "name": p.name,
                         "status": p.status,
                     }
-                    for p in await service.publications_of(command.id)
+                    for p in published.get(command.id, ())
                 ],
             }
         )
@@ -326,9 +325,8 @@ async def unlink_command(request: Request, alias: str, caller: Caller = PERSONAL
 
 # ── my packs (`cc pack …`) ──────────────────────────────────────────────────
 async def _pack_json(request: Request, pack: Pack) -> dict[str, Any]:
-    packs, logins = _packs(request), _logins(request)
+    packs, logins = _packs(request), _policy(request).channel_logins()
     members = await packs.members(pack.id)
-    internal = await packs.internal_names(pack.id)
     published = [
         "global" if scope == GLOBAL else logins.get(scope, scope) for scope in await _pack_scopes(request, pack)
     ]
@@ -340,7 +338,7 @@ async def _pack_json(request: Request, pack: Pack) -> dict[str, Any]:
         "commands": [
             {
                 "name": c.name,
-                "internal": c.name in internal,
+                "internal": c.pack_internal,
                 "role": c.pack_role or "everyone",
                 "shareable": c.shareable,
             }
@@ -367,12 +365,13 @@ def _pack_trigger_json(trigger: Trigger) -> dict[str, Any]:
 
 async def _pack_scopes(request: Request, pack: Pack) -> list[str]:
     """Where a pack is published: channel ids, or GLOBAL."""
-    async with await outside(_packs(request).conn).execute(
+    rows = await fetch_all(
+        outside(_packs(request).conn),
         "SELECT channel_id FROM custom_command_pack_publications WHERE pack_id = %s AND status = 'active'"
         " ORDER BY channel_id",
         (pack.id,),
-    ) as cur:
-        return [str(r["channel_id"]) for r in await cur.fetchall()]
+    )
+    return [str(r["channel_id"]) for r in rows]
 
 
 async def _own_pack(request: Request, user_id: str, name: str, *, writable: bool = True) -> Pack:
@@ -515,6 +514,7 @@ async def set_pack_trigger(
     user_id, _ = _me(caller)
     pack = await _own_pack(request, user_id, name)
     packs = _packs(request)
+    members = await packs.members(pack.id)
     try:
         trigger, created = await _triggers(request).set_pack_trigger(
             pack_id=pack.id,
@@ -525,8 +525,8 @@ async def set_pack_trigger(
             schedule=body.schedule,
             cooldown_s=body.cooldown_s,
             user_cooldown_s=body.user_cooldown_s,
-            commands={c.name for c in await packs.members(pack.id, internal=False)},
-            internal=await packs.internal_names(pack.id),
+            commands={c.name for c in members if not c.pack_internal},
+            internal={c.name for c in members if c.pack_internal},
             actor_user_id=user_id,
             via=caller.actor.via,
         )
@@ -592,7 +592,7 @@ async def my_variables(request: Request, caller: Caller = PERSONAL_READ) -> dict
     """What the user owns: `chatter.*`, their `channel.chatter.*` everywhere, and their commands' `publisher.*`."""
     user_id, _ = _me(caller)
     entries = await deps.variable_store(request).entries_of_user(user_id)
-    logins = _logins(request)
+    logins = _policy(request).channel_logins()
     return {"variables": [_entry_json(e, logins) for e in entries]}
 
 
@@ -606,13 +606,6 @@ def _my_context(request: Request, caller: Caller) -> Any:
     )
 
 
-def _my_key(ctx: Any, name: str) -> Any:
-    try:
-        return key_for(ctx, "chatter", name)
-    except VariableError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 @router.put("/me/variables/chatter/{name}")
 async def set_my_variable(
     request: Request, name: str, body: ValueBody, caller: Caller = PERSONAL_WRITE
@@ -623,7 +616,7 @@ async def set_my_variable(
         raise HTTPException(status_code=400, detail="a value can't be null; delete the variable instead")
     _filter_check(request, GLOBAL, render(body.value))
     ctx = _my_context(request, caller)
-    await commit(request, ctx, WriteOp("set", _my_key(ctx, name), body.value))
+    await commit(request, ctx, WriteOp("set", _var_key(ctx, "chatter", name), body.value))
     return {"name": name, "value": body.value}
 
 
@@ -631,7 +624,7 @@ async def set_my_variable(
 async def delete_my_variable(request: Request, name: str, caller: Caller = PERSONAL_WRITE) -> dict[str, Any]:
     """`!var del chatter.<name>`."""
     ctx = _my_context(request, caller)
-    key = _my_key(ctx, name)
+    key = _var_key(ctx, "chatter", name)
     if await deps.variable_store(request).get(key) is MISSING:
         raise HTTPException(status_code=404, detail=f"chatter.{name} isn't set")
     await commit(request, ctx, WriteOp("delete", key))
@@ -657,13 +650,14 @@ async def my_runs(
 ) -> dict[str, Any]:
     """The user's own runs, in every channel."""
     user_id, _ = _me(caller)
-    conn, logins = deps.chatlog_db(request), _logins(request)
-    async with await conn.execute(
+    conn, logins = deps.chatlog_db(request), _policy(request).channel_logins()
+    rows = await fetch_all(
+        conn,
         "SELECT channel_id, trigger_type, expr, code, message, duration_ms, cancelled_reason, at"
         " FROM command_runs WHERE user_id = %s ORDER BY at DESC LIMIT %s",
         (user_id, limit),
-    ) as cur:
-        rows = [dict(r) for r in await cur.fetchall()]
+    )
+    rows = [dict(r) for r in rows]
     return {"runs": [{**r, "channel": logins.get(r["channel_id"], r["channel_id"])} for r in rows]}
 
 
@@ -799,16 +793,6 @@ async def unpublish_pack(
 
 
 # ── write grants (`cc grant`, `cc revoke`) ──────────────────────────────────
-def _channel_writes(request: Request, command: CustomCommand, prefix: str) -> list[str]:
-    """The channel variables a body writes; published, each needs a grant (ADR-0010)."""
-    runtime = deps.runtime(request)
-    try:
-        node = parse(command.body, Context.BODY, runtime.parser_params(prefix))
-    except ParseError:
-        return []
-    return sorted({f"{s.target.namespace}.{s.target.name}" for s in stores(node) if s.target.namespace in GRANTABLE})
-
-
 def _missing_grants(request: Request, scope: str, commands: list[CustomCommand]) -> dict[str, list[str]]:
     """What each command writes that isn't granted yet, as chat's warning after a publish says."""
     access = deps.variable_access(request)
@@ -816,13 +800,7 @@ def _missing_grants(request: Request, scope: str, commands: list[CustomCommand])
     if scope != GLOBAL:
         settings = _policy(request).channel_settings(scope)
         prefix = settings.prefix if settings is not None else prefix
-    wanted: dict[str, list[str]] = {}
-    for command in commands:
-        held = frozenset() if scope == GLOBAL else access.granted(scope, command.id)
-        missing = [v for v in _channel_writes(request, command, prefix) if v not in held]
-        if missing:
-            wanted[command.name] = missing
-    return wanted
+    return missing_grants(commands, scope, deps.runtime(request).parser_params(prefix), access.granted)
 
 
 async def _reachable(request: Request, settings: ChannelSettings, name: str) -> CustomCommand:
@@ -850,9 +828,10 @@ async def channel_grants(request: Request, login: str, caller: Caller = PERSONAL
     for _, pack in await packs.publications_in(settings.channel_id, include_global=True):
         for member in await packs.members(pack.id):
             offered.setdefault(member.name, member)
+    parser = deps.runtime(request).parser_params(settings.prefix)
     rows = []
     for name, command in sorted(offered.items()):
-        writes = _channel_writes(request, command, settings.prefix)
+        writes = channel_writes(command.body, parser)
         granted = sorted(access.granted(settings.channel_id, command.id))
         if writes or granted:
             rows.append(

@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from doomtp_bot.api.access import authenticate, check_area
+from doomtp_bot.api.routes.data import params_json
 from doomtp_bot.core.streams import live_fields
 from doomtp_bot.customcmds.resolution import system_specs
 from doomtp_bot.lang import SYNTAX_VERSION
@@ -212,17 +213,7 @@ async def commands(request: Request) -> dict[str, Any]:
                 "usage": usage,
                 "required_role": spec.required_role,
                 "input": str(spec.input),
-                "params": [
-                    {
-                        "position": p.position,
-                        "name": p.name,
-                        "type": p.type,
-                        "required": p.required,
-                        "description": p.description,
-                        "choices": list(p.choices),
-                    }
-                    for p in spec.params
-                ],
+                "params": params_json(spec.params),
                 "data": spec.data_schema,  # what {_N} holds afterwards, per form
                 "examples": [
                     {"invocation": e.invocation, "output": e.output}

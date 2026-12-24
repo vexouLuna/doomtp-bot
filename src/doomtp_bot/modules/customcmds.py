@@ -16,10 +16,9 @@ from doomtp_bot.customcmds.service import (
     CustomCommand,
     CustomCommandService,
     Publication,
+    missing_grants,
 )
-from doomtp_bot.lang.ast import stores
-from doomtp_bot.lang.errors import ParseError
-from doomtp_bot.lang.parser import Context, parse
+from doomtp_bot.lang.parser import Context
 from doomtp_bot.modules._common import need, policy_of, rank, reject_filtered, user_arg
 from doomtp_bot.modules.automation import (
     EVENT_TYPES,
@@ -63,9 +62,6 @@ PACK_TRIGGER_USAGE = (
     " | rm|on|off <pack> <key> | cooldown <pack> <key> [<channel> [<user>]]"
 )
 EDIT_WARNING = "⚠ {owner} can edit or delete it at any time; edits apply at once."
-# Namespaces a published command can't write on its own: a channel mod grants each variable
-# by name (ADR-0010, variable-access-matrix §4).
-GRANTABLE = ("channel", "channel.chatter")
 
 
 def _service(ctx: CommandContext) -> CustomCommandService:
@@ -314,7 +310,6 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
         raise CommandError(f"you have no pack named {name}")
     if action == "info":
         members = await packs.members(pack.id)
-        internal = await packs.internal_names(pack.id)
         published = [
             ("everywhere" if p.is_global else "here")
             for p, k in await packs.publications_in(ctx.channel.id, include_global=True)
@@ -322,7 +317,7 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
         ]
         where = "system pack" if pack.is_system else (", ".join(published) or "not published here")
         shown = [
-            c.name + "".join(f" ({tag})" for tag in ("internal" if c.name in internal else None, c.pack_role) if tag)
+            c.name + "".join(f" ({tag})" for tag in ("internal" if c.pack_internal else None, c.pack_role) if tag)
             for c in members
         ]
         keys = _trigger_keys(ctx, pack)
@@ -332,7 +327,7 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
             {
                 "pack": pack.name,
                 "commands": [c.name for c in members],
-                "internal": sorted(internal),
+                "internal": sorted(c.name for c in members if c.pack_internal),
                 "roles": {c.name: c.pack_role for c in members if c.pack_role},
                 "published": published,
                 "triggers": keys,
@@ -473,6 +468,7 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             raise CommandError(f"usage: {PACK_TRIGGER_USAGE}")
         need(v, 6, PACK_TRIGGER_USAGE)
         type_, match, schedule, expr = _pack_trigger_spec(v[5].lower(), args.raw_tail or " ".join(v[6:]))
+        members = await packs.members(pack.id)
         trigger, new = await triggers.set_pack_trigger(
             pack_id=pack.id,
             key=key,
@@ -480,8 +476,8 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             expr=expr,
             match=match,
             schedule=schedule,
-            commands={c.name for c in await packs.members(pack.id, internal=False)},
-            internal=await packs.internal_names(pack.id),
+            commands={c.name for c in members if not c.pack_internal},
+            internal={c.name for c in members if c.pack_internal},
             actor_user_id=user_id,
             via="chat",
         )
@@ -585,28 +581,11 @@ async def _unlink(ctx: CommandContext, v: list[str], args: Args) -> Result:
     return Result.success(f"unlinked {v[1]}" if removed else f"you have no alias named {v[1]}")
 
 
-def _channel_writes(ctx: CommandContext, custom: CustomCommand) -> list[str]:
-    """The channel variables a body writes. Published, it can't write them without a grant (ADR-0010)."""
-    runtime: Runtime = service(ctx, "runtime")
-    try:
-        node = parse(custom.body, Context.BODY, runtime.parser_params(ctx.channel.prefix))
-    except ParseError:
-        return []  # a body that no longer parses is somebody else's problem to report
-    seen = {f"{s.target.namespace}.{s.target.name}" for s in stores(node) if s.target.namespace in GRANTABLE}
-    return sorted(seen)
-
-
 def _grant_warning(ctx: CommandContext, commands: list[CustomCommand], scope: str) -> str:
     """Say up front which writes stay denied until a mod grants them, and how to grant them."""
-    wanted: dict[str, list[str]] = {}
-    for member in commands:
-        writes = _channel_writes(ctx, member)
-        if not writes:
-            continue
-        held = frozenset() if scope == GLOBAL else _access(ctx).granted(scope, member.id)
-        missing = [variable for variable in writes if variable not in held]
-        if missing:
-            wanted[member.name] = missing
+    runtime: Runtime = service(ctx, "runtime")
+    parser = runtime.parser_params(ctx.channel.prefix)
+    wanted = missing_grants(commands, scope, parser, lambda channel, command: _access(ctx).granted(channel, command))
     if not wanted:
         return ""
     listed = "; ".join(f"{name} writes {', '.join(writes)}" for name, writes in sorted(wanted.items()))
