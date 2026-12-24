@@ -13,6 +13,7 @@ install; with `--require-tools`, which CI passes, they fail instead (see `requir
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -75,37 +76,43 @@ def _with_database(url: str, name: str) -> str:
     return f"{base}/{name}"
 
 
-@pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    """A database of this session's own, migrated once and dropped at the end."""
-    name = f"doomtp_test_{os.getpid()}"
-    dsn = _with_database(ADMIN_URL, name)
-
-    async def create() -> None:
-        try:
-            conn = await psycopg.AsyncConnection.connect(ADMIN_URL, autocommit=True)
-        except psycopg.OperationalError as exc:
-            pytest.exit(f"{START_HINT}\n\n{exc}", returncode=1)
-        try:
-            await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-            await conn.execute(f'CREATE DATABASE "{name}"')
-        finally:
-            await conn.close()
-        databases = await Databases.open(dsn, migrate=True)
-        await databases.close()
-
-    async def drop() -> None:
-        conn = await psycopg.AsyncConnection.connect(ADMIN_URL, autocommit=True)
-        try:
-            await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        finally:
-            await conn.close()
-
-    asyncio.run(create())
+@contextlib.contextmanager
+def _scratch_database(kind: str, *, template: str | None = None) -> Iterator[str]:
+    """The DSN of a new database, empty or a copy of the `template` DSN's, dropped at the end."""
+    name = f"doomtp_{kind}_{os.getpid()}_{next(_CASE_IDS)}"
+    source = f' TEMPLATE "{template.rpartition("/")[2]}"' if template is not None else ""
+    with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
+        admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # a killed run's, whose pid came round again
+        admin.execute(f'CREATE DATABASE "{name}"{source}')
     try:
-        yield dsn
+        yield _with_database(ADMIN_URL, name)
     finally:
-        asyncio.run(drop())
+        with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+async def _migrate(dsn: str) -> None:
+    databases = await Databases.open(dsn, migrate=True)
+    await databases.close()
+
+
+@pytest.fixture(scope="session")
+def template_database() -> Iterator[str]:
+    """A migrated database nothing connects to, so that others can be copied from it."""
+    try:
+        psycopg.connect(ADMIN_URL).close()
+    except psycopg.OperationalError as exc:
+        pytest.exit(f"{START_HINT}\n\n{exc}", returncode=1)
+    with _scratch_database("template") as dsn:
+        asyncio.run(_migrate(dsn))
+        yield dsn
+
+
+@pytest.fixture(scope="session")
+def database_url(template_database: str) -> Iterator[str]:
+    """A migrated database of this session's own, dropped at the end."""
+    with _scratch_database("test", template=template_database) as dsn:
+        yield dsn
 
 
 @pytest.fixture
@@ -129,43 +136,26 @@ async def dbs(database_url: str) -> AsyncIterator[Databases]:
 
 
 @pytest.fixture
-async def committed_database(database_url: str) -> AsyncIterator[tuple[str, Databases]]:
+async def committed_database(template_database: str) -> AsyncIterator[tuple[str, Databases]]:
     """A database of this test's own, with writes actually committed.
 
     The `dbs` fixture isolates by never committing, which is invisible to anything that opens its own
     connection — `scripts/coverage.py` and `scripts/backup.py` both do. Those tests get a real database
     instead, and pay a create-and-drop for it.
     """
-    name = f"doomtp_case_{os.getpid()}_{next(_CASE_IDS)}"
-    dsn = _with_database(ADMIN_URL, name)
-    admin = await psycopg.AsyncConnection.connect(ADMIN_URL, autocommit=True)
-    try:
-        await admin.execute(f'CREATE DATABASE "{name}"')
-    finally:
-        await admin.close()
-    databases = await Databases.open(dsn, migrate=True)
-    try:
-        yield dsn, databases
-    finally:
-        await databases.close()
-        admin = await psycopg.AsyncConnection.connect(ADMIN_URL, autocommit=True)
+    with _scratch_database("case", template=template_database) as dsn:
+        databases = await Databases.open(dsn)
         try:
-            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            yield dsn, databases
         finally:
-            await admin.close()
+            await databases.close()
 
 
 @pytest.fixture
 def empty_database() -> Iterator[str]:
     """A database of this test's own with nothing in it, not even the schemas: for migration tests."""
-    name = f"doomtp_empty_{os.getpid()}_{next(_CASE_IDS)}"
-    with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
-        admin.execute(f'CREATE DATABASE "{name}"')
-    try:
-        yield _with_database(ADMIN_URL, name)
-    finally:
-        with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    with _scratch_database("empty") as dsn:
+        yield dsn
 
 
 MakeBackfillJobs = Callable[..., Awaitable[BackfillJobs]]

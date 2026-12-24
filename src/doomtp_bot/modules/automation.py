@@ -177,16 +177,34 @@ async def _remove_or_toggle(
     return Result.success(f"{values[1]} is {'on' if action == 'on' else 'off'}")
 
 
+def _here(trigger: Trigger | None, entry_id: int) -> Trigger:
+    if trigger is None:
+        raise CommandError(f"no entry {entry_id} here")
+    return trigger
+
+
+async def _update(ctx: CommandContext, entry_id: int, **fields: Any) -> Trigger:
+    try:
+        updated = await _service(ctx).update(
+            channel_id=ctx.channel.id,
+            trigger_id=entry_id,
+            actor_user_id=ctx.invoker.id if ctx.invoker else None,
+            prefix=ctx.channel.prefix,
+            via="chat",
+            **fields,
+        )
+    except TriggerError as exc:  # a pack's trigger (ADR-0029)
+        raise CommandError(str(exc)) from exc
+    return _here(updated, entry_id)
+
+
 async def _cooldown(ctx: CommandContext, values: list[str], usage: str, *, named: bool = False) -> Result:
     """`<listen|event|timer> cooldown <id> [<channel> [<user>]]` (ADR-0031): with no durations, what it is;
     with them, the whole-channel and per-chatter windows, `0` for none. Leaving out the per-chatter one
     keeps it."""
     need(values, 2, usage)
     entry_id = _entry_id(ctx, values[1], named=named)
-    service = _service(ctx)
-    current = next((t for t in service.in_channel(ctx.channel.id) if t.id == entry_id), None)
-    if current is None:
-        raise CommandError(f"no entry {entry_id} here")
+    current = _here(_service(ctx).get(ctx.channel.id, entry_id), entry_id)
     if len(values) == 2:
         return Result.success(
             f"{values[1]}: {cooldowns_text(current)}",
@@ -197,19 +215,9 @@ async def _cooldown(ctx: CommandContext, values: list[str], usage: str, *, named
     try:
         channel_s = parse_duration(values[2])
         user_s = parse_duration(values[3]) if len(values) == 4 else None
-        updated = await service.update(
-            channel_id=ctx.channel.id,
-            trigger_id=entry_id,
-            cooldown_s=channel_s,
-            user_cooldown_s=user_s,
-            actor_user_id=ctx.invoker.id if ctx.invoker else None,
-            prefix=ctx.channel.prefix,
-            via="chat",
-        )
-    except TriggerError as exc:  # a bad duration, or a pack's trigger (ADR-0029)
+    except TriggerError as exc:
         raise CommandError(str(exc)) from exc
-    if updated is None:
-        raise CommandError(f"no entry {entry_id} here")
+    updated = await _update(ctx, entry_id, cooldown_s=channel_s, user_cooldown_s=user_s)
     return Result.success(
         f"{values[1]}: {cooldowns_text(updated)}",
         {"cooldown_s": updated.cooldown_s, "user_cooldown_s": updated.user_cooldown_s},
@@ -221,27 +229,12 @@ async def _log_level(ctx: CommandContext, values: list[str], usage: str, *, name
     sets a command's. With no level, what it is."""
     need(values, 2, usage)
     entry_id = _entry_id(ctx, values[1], named=named)
-    service = _service(ctx)
-    current = next((t for t in service.in_channel(ctx.channel.id) if t.id == entry_id), None)
-    if current is None:
-        raise CommandError(f"no entry {entry_id} here")
+    current = _here(_service(ctx).get(ctx.channel.id, entry_id), entry_id)
     if len(values) == 2:
         return Result.success(f"{values[1]} logs: {current.log_level.value}", {"log_level": current.log_level.value})
     if len(values) > 3 or values[2].lower() not in LogLevel:
         raise CommandError(f"log level must be one of: {', '.join(LogLevel)}")
-    try:
-        updated = await service.update(
-            channel_id=ctx.channel.id,
-            trigger_id=entry_id,
-            log_level=LogLevel(values[2].lower()),
-            actor_user_id=ctx.invoker.id if ctx.invoker else None,
-            prefix=ctx.channel.prefix,
-            via="chat",
-        )
-    except TriggerError as exc:  # a pack's trigger (ADR-0029)
-        raise CommandError(str(exc)) from exc
-    if updated is None:
-        raise CommandError(f"no entry {entry_id} here")
+    updated = await _update(ctx, entry_id, log_level=LogLevel(values[2].lower()))
     return Result.success(f"{values[1]} logs: {updated.log_level.value}", {"log_level": updated.log_level.value})
 
 

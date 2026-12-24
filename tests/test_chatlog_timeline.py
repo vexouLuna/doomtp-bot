@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from doomtp_bot.api.keys import ApiKeyService
+from doomtp_bot.chatlog import timeline
 from doomtp_bot.chatlog.timeline import Cursor, CursorError
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.storage.db import Connection
@@ -354,6 +355,21 @@ async def test_coverage_names_every_hole_and_what_filled_it(
     # Holes are clipped to the window.
     assert filled["gaps"][0]["from"] == T + 60_000 and filled["gaps"][0]["to"] == T + 90_000
     assert (await get(T, T)).status_code == 422
+
+
+async def test_coverage_shows_the_latest_run_of_each_gap(chatlog: Connection) -> None:
+    await _session(chatlog, T, T + 60_000, "update")
+    await _session(chatlog, T + 90_000, T + 120_000, "crash")
+    await _session(chatlog, T + 150_000, None)
+    for start, at, inserted, complete in ((60_000, 1, 1, True), (60_000, 3, 3, False), (120_000, 2, 2, True)):
+        await chatlog.execute(
+            "INSERT INTO backfill_runs (channel_id, gap_from, gap_to, fetched, inserted, complete, at)"
+            " VALUES (%s, %s, %s, 10, %s, %s, %s)",
+            (CHANNEL_ID, T + start, T + start + 30_000, inserted, complete, T + at),
+        )
+    body = await timeline.coverage(chatlog, CHANNEL_ID, T, T + 200_000)
+    assert [(g["backfill"]["inserted"], g["backfill"]["complete"]) for g in body["gaps"]] == [(3, False), (2, True)]
+    assert body["complete"] is False
 
 
 async def test_coverage_of_a_channel_never_logged_is_one_hole(

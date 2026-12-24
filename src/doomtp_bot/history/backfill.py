@@ -23,7 +23,7 @@ from doomtp_bot.core.events import Badge, ChatCleared, ChatMessage, ChatNotifica
 from doomtp_bot.core.events import UserMessagesCleared as UserCleared
 from doomtp_bot.history.enrich import Enricher
 from doomtp_bot.history.provider import DEFAULT_LIMIT, PAUSED, HistoryProvider
-from doomtp_bot.storage.db import Connection, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_one, transaction
 
 if TYPE_CHECKING:
     from doomtp_bot.policy.service import PolicyService
@@ -78,11 +78,10 @@ class FillResult:
 
 async def find_gaps(conn: Connection, channel_id: str, channel_login: str) -> list[Gap]:
     """Coverage gaps for one channel: between each session's end and the next session's start."""
-    async with await conn.execute(
-        "SELECT started_at, ended_at FROM log_sessions WHERE channel_id = %s ORDER BY started_at",
-        (channel_id,),
-    ) as cur:
-        sessions = [(int(r["started_at"]), r["ended_at"]) for r in await cur.fetchall()]
+    rows = await fetch_all(
+        conn, "SELECT started_at, ended_at FROM log_sessions WHERE channel_id = %s ORDER BY started_at", (channel_id,)
+    )
+    sessions = [(int(r["started_at"]), r["ended_at"]) for r in rows]
     return [Gap(channel_id, channel_login, start, end) for start, end in gaps_between(sessions)]
 
 
@@ -307,27 +306,28 @@ class BackfillService:
 
     async def _author(self, message_id: str) -> str | None:
         """Who sent a message the log already has, for a delete that came before this fill."""
-        async with await self.conn.execute("SELECT user_id FROM messages WHERE message_id = %s", (message_id,)) as cur:
-            row = await cur.fetchone()
+        row = await fetch_one(self.conn, "SELECT user_id FROM messages WHERE message_id = %s", (message_id,))
         return None if row is None else str(row["user_id"])
 
     async def _filled_gaps(self, channel_id: str) -> set[tuple[int, int]]:
         """Gaps some run has filled completely, in one query rather than one per gap."""
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT gap_from, gap_to FROM backfill_runs WHERE channel_id = %s"
             " GROUP BY gap_from, gap_to HAVING bool_or(complete)",
             (channel_id,),
-        ) as cur:
-            return {(int(r["gap_from"]), int(r["gap_to"])) for r in await cur.fetchall()}
+        )
+        return {(int(r["gap_from"]), int(r["gap_to"])) for r in rows}
 
     async def _resume_points(self, channel_id: str) -> dict[tuple[int, int], int]:
         """For each gap a fill was stopped in, the newest line stored for it."""
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT gap_from, gap_to, max(reached_ms) AS reached FROM backfill_runs"
             " WHERE channel_id = %s AND provider = %s AND reached_ms IS NOT NULL GROUP BY gap_from, gap_to",
             (channel_id, PROVIDER),
-        ) as cur:
-            return {(int(r["gap_from"]), int(r["gap_to"])): int(r["reached"]) for r in await cur.fetchall()}
+        )
+        return {(int(r["gap_from"]), int(r["gap_to"])): int(r["reached"]) for r in rows}
 
     async def _record(self, outcome: BackfillOutcome, job_id: int | None = None) -> None:
         if not outcome.complete:
