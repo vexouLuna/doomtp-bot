@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from doomtp_bot.chatlog import events
-from doomtp_bot.storage.db import Connection
+from doomtp_bot.storage.db import Connection, fetch_all
 
 MAX_QUERY_CHARS = 200
 
@@ -42,9 +42,8 @@ async def search_messages(
     params: tuple[Any, ...] = (query[:MAX_QUERY_CHARS], channel_id)
     if user_login:
         params += (user_login.lower(),)
-    async with await conn.execute(sql + " ORDER BY m.sent_at DESC LIMIT %s", (*params, limit)) as cur:
-        rows = await cur.fetchall()
-    return [_found(dict(row)) for row in rows]
+    rows = await fetch_all(conn, sql + " ORDER BY m.sent_at DESC LIMIT %s", (*params, limit))
+    return [_found(row) for row in rows]
 
 
 def _found(row: dict[str, Any]) -> dict[str, Any]:
@@ -62,8 +61,7 @@ async def latest_badges(conn: Connection, user_id: str) -> list[tuple[str, str |
         "SELECT DISTINCT ON (channel_id) channel_id, raw, raw_format FROM messages"
         " WHERE user_id = %s ORDER BY channel_id, sent_at DESC"
     )
-    async with await conn.execute(sql, (user_id,)) as cur:
-        rows = await cur.fetchall()
+    rows = await fetch_all(conn, sql, (user_id,))
     return [
         (row["channel_id"], json.dumps(events.message(row["raw_format"], row["raw"]).get("badges") or []))
         for row in rows

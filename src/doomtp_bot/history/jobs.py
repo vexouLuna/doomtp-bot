@@ -207,14 +207,7 @@ class BackfillJobs:
         if from_ms < 0 or to_ms <= from_ms:
             raise BackfillRefused("the range must end after it starts, and not in the future")
         payload = self._payload(channel_id, RANGE, from_ms, to_ms, requested_by)
-        enqueued = await self.runtime.enqueue(
-            KIND,
-            subject(channel_id),
-            payload,
-            actor=actor,
-            active_key=f"{RANGE}:{channel_id}:{from_ms}:{to_ms}",
-            scope=channel_id,
-        )
+        enqueued = await self._queue_range(channel_id, payload, actor)
         if not enqueued.created:
             return None
         log.info("history.job_queued", job=enqueued.run.id, channel=channel_id, by=requested_by)
@@ -266,17 +259,21 @@ class BackfillJobs:
             if job.kind == GAPS:
                 enqueued = await self._queue_gaps(job.channel_id, payload, SYSTEM)
             else:
-                enqueued = await self.runtime.enqueue(
-                    KIND,
-                    subject(job.channel_id),
-                    payload,
-                    active_key=f"{RANGE}:{job.channel_id}:{job.from_ms}:{job.to_ms}",
-                    scope=job.channel_id,
-                )
+                enqueued = await self._queue_range(job.channel_id, payload, SYSTEM)
             adopted += enqueued.created
         if adopted:
             log.info("history.legacy_jobs_adopted", jobs=adopted)
         return adopted
+
+    async def _queue_range(self, channel_id: str, payload: dict[str, Any], actor: Actor) -> Enqueued:
+        return await self.runtime.enqueue(
+            KIND,
+            subject(channel_id),
+            payload,
+            actor=actor,
+            active_key=f"{RANGE}:{channel_id}:{payload['from_ms']}:{payload['to_ms']}",
+            scope=channel_id,
+        )
 
     async def _queue_gaps(self, channel_id: str, payload: dict[str, Any], actor: Actor) -> Enqueued:
         return await self.runtime.enqueue(

@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 
 from doomtp_bot.clock import now_ms
-from doomtp_bot.storage.db import Connection, Row, transaction
+from doomtp_bot.storage.db import Connection, Row, fetch_one, transaction
 
 BOT_IDENTITY = "bot"
 
@@ -42,8 +42,7 @@ class TokenStore:
         return bool(cur.rowcount)
 
     async def get(self, identity: str = BOT_IDENTITY) -> StoredToken | None:
-        async with await self.conn.execute("SELECT * FROM oauth_tokens WHERE identity = %s", (identity,)) as cur:
-            row = await cur.fetchone()
+        row = await fetch_one(self.conn, "SELECT * FROM oauth_tokens WHERE identity = %s", (identity,))
         return _token(row) if row is not None else None
 
     async def save(

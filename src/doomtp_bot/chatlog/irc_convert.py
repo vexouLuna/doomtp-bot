@@ -85,10 +85,10 @@ def message_type(line: IrcLine) -> str:
     return MESSAGE_TYPES.get(line.tag("msg-id"), "text")
 
 
-def badge_info(line: IrcLine) -> dict[str, str]:
+def badge_info(line: IrcLine, tag: str = "badge-info") -> dict[str, str]:
     """`badge-info=subscriber/14` → {"subscriber": "14"}: the months behind a sub badge."""
     info: dict[str, str] = {}
-    for item in line.tag("badge-info").split(","):
+    for item in line.tag(tag).split(","):
         set_id, _, value = item.partition("/")
         if set_id:
             info[set_id] = value
@@ -121,7 +121,7 @@ def notice_payload(line: IrcLine) -> dict[str, Any]:
         "system_message": line.tag("system-msg"),
         "text": text(line),
         "chatter": None if user_id is None else {"id": user_id, "login": line.tag("login") or line.nick},
-        "detail": {_snake(key): value for key, value in line.tags.items() if key.startswith("msg-param-")},
+        "detail": _params(line),
     }
 
 
@@ -151,11 +151,7 @@ def _twitch_fragment(fragment: dict[str, Any]) -> dict[str, Any]:
 
 
 def _badges(line: IrcLine, name: str = "badges", info_name: str = "badge-info") -> list[dict[str, str]]:
-    info: dict[str, str] = {}
-    for item in line.tag(info_name).split(","):
-        set_id, _, value = item.partition("/")
-        if set_id:
-            info[set_id] = value
+    info = badge_info(line, info_name)
     found = []
     for item in line.tag(name).split(","):
         set_id, _, version = item.partition("/")
