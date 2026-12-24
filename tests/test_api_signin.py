@@ -12,6 +12,7 @@ import pytest
 from doomtp_bot.api.keys import ApiKeyService
 from doomtp_bot.api.sessions import SESSION_COOKIE
 from doomtp_bot.policy.repository import Actor
+from doomtp_bot.policy.service import PolicyService
 from doomtp_bot.twitch.auth import OAuthError
 from doomtp_bot.twitch.signin import REFRESH_S, SIGNIN_SCOPES, TokenRevoked, TwitchSignIn, safe_next
 from tests.test_api_data import (  # noqa: F401  (fixtures)
@@ -61,16 +62,21 @@ class FakeSignInHttp:
         return self.moderated.get(user_id, [])
 
 
+async def seed_channels(policy: PolicyService) -> None:
+    """The moderator's own `modchannel` (joined) and one the bot parted, beside doomtp; user 1 owns the bot."""
+    await policy.mutate(lambda repo: repo.ensure_channel(OWN_ID, OWN_LOGIN, Actor(None, "test")))
+    await policy.mutate(lambda repo: repo.ensure_channel(PARTED_ID, "gone", Actor(None, "test")))
+    await policy.mutate(lambda repo: repo.set_channel_field(PARTED_ID, "active", False, Actor(None, "test")))
+    policy.owners = frozenset({"1"})
+
+
 @pytest.fixture
 async def signin(app_and_keys: tuple[Any, ApiKeyService]) -> dict[str, Any]:
     """Twitch sign-in on the test app, with a clock the test moves. Channels: doomtp (joined), the
     moderator's own `modchannel` (joined) and one the bot parted."""
     app = app_and_keys[0]
     policy = app.state.policy
-    await policy.mutate(lambda repo: repo.ensure_channel(OWN_ID, OWN_LOGIN, Actor(None, "test")))
-    await policy.mutate(lambda repo: repo.ensure_channel(PARTED_ID, "gone", Actor(None, "test")))
-    await policy.mutate(lambda repo: repo.set_channel_field(PARTED_ID, "active", False, Actor(None, "test")))
-    policy.owners = frozenset({"1"})
+    await seed_channels(policy)
     now = [1000.0]
     http = FakeSignInHttp()
     app.state.twitch_signin = TwitchSignIn(
