@@ -48,6 +48,12 @@ class Policy(Protocol):
         get through.
         """
 
+    def required_role(self, channel_id: str, spec: CommandSpec) -> tuple[str, tuple[str, ...] | None]:
+        """The role the command needs here, and the only roles allowed when a rule lists them. For explain."""
+
+    def switched_off_by(self, channel_id: str, spec: CommandSpec) -> str | None:
+        """`"module"` or `"command"`: the toggle that keeps it off here, or None when it is on. For explain."""
+
 
 class AllowAllPolicy:
     def check(self, ctx: ExecContext, spec: CommandSpec) -> Decision:
@@ -61,3 +67,9 @@ class AllowAllPolicy:
 
     def claim_cooldown(self, ctx: ExecContext, spec: CommandSpec) -> Decision:
         return Decision.allow()
+
+    def required_role(self, channel_id: str, spec: CommandSpec) -> tuple[str, tuple[str, ...] | None]:
+        return spec.required_role, None
+
+    def switched_off_by(self, channel_id: str, spec: CommandSpec) -> str | None:
+        return None

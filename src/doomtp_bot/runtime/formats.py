@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from doomtp_bot.runtime.ops import ExprError, as_number, human
+from doomtp_bot.runtime.ops import ExprError, as_number, human, units
 from doomtp_bot.runtime.result import ErrorCode
 from doomtp_bot.runtime.values import render, render_float
 
@@ -115,12 +115,7 @@ def duration(value: Any) -> str:
     seconds = _number("duration", value)
     if seconds < 0:
         raise _type_error("duration", value, "a number of seconds")
-    rest, parts = int(seconds), list[str]()
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
-        if rest >= size or (unit == "s" and not parts):
-            parts.append(f"{rest // size}{unit}")
-            rest %= size
-    return " ".join(parts)
+    return " ".join(units(int(seconds)))
 
 
 def _decimals(kind: str, decimals: str | None) -> int | None:

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from doomtp_bot.audit.log import write_audit
 from doomtp_bot.clock import now_ms
 from doomtp_bot.lang.parser import Context
-from doomtp_bot.storage.db import Connection, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, transaction
 
 if TYPE_CHECKING:
     from doomtp_bot.policy.service import PolicyService
@@ -48,10 +48,8 @@ class VariableAccessPolicy:
         self._grants: frozenset[tuple[str, str, str]] = frozenset()  # (channel, command id, variable)
 
     async def reload(self) -> None:
-        async with await self.conn.execute(
-            "SELECT channel_id, command_id, variable FROM publication_write_grants"
-        ) as cur:
-            self._grants = frozenset((r["channel_id"], r["command_id"], r["variable"]) for r in await cur.fetchall())
+        rows = await fetch_all(self.conn, "SELECT channel_id, command_id, variable FROM publication_write_grants")
+        self._grants = frozenset((r["channel_id"], r["command_id"], r["variable"]) for r in rows)
 
     def _has_grant(self, ctx: ExecContext, namespace: str, name: str) -> bool:
         """Grants are per command, not per published name: republishing something else under the same

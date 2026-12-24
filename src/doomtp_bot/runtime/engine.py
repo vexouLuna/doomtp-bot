@@ -222,14 +222,12 @@ class Runtime:
         else:
             if ctx.dry_run:  # !explain --run: nothing it wrote is kept (spec §9)
                 ctx.variables.discard()
-                _record_executed(report, scope)
-                await self._settle(report, ctx)
-                return self._finish(report, started, ctx)
-            try:
-                report.committed = await ctx.variables.commit(ctx)
-            except VariableError as exc:
-                log.warning("variables.commit_failed", run_id=ctx.run_id, error=exc.message)
-                report.result = exc.result()
+            else:
+                try:
+                    report.committed = await ctx.variables.commit(ctx)
+                except VariableError as exc:
+                    log.warning("variables.commit_failed", run_id=ctx.run_id, error=exc.message)
+                    report.result = exc.result()
         _record_executed(report, scope)
         await self._settle(report, ctx)
         return self._finish(report, started, ctx)

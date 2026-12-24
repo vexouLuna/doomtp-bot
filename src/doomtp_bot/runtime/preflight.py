@@ -26,13 +26,13 @@ from doomtp_bot.lang.ast import (
     Switch,
     arg_exprs,
     arg_substitutions,
+    child_nodes,
     invocations,
     render_expr,
     substitutions,
     walk_expr,
 )
 from doomtp_bot.lang.parser import Context
-from doomtp_bot.runtime.context import Publisher
 from doomtp_bot.runtime.namespaces import bot_field_known, root_available
 from doomtp_bot.runtime.result import Code, Result, error_result
 from doomtp_bot.runtime.spec import InputMode
@@ -77,31 +77,8 @@ def first_invocations(node: Node) -> list[Invocation]:
 
 def stdin_receivers(node: Node) -> set[int]:
     """Invocation indexes that receive pipe stdin (the first evaluated invocation of each pipe's right side)."""
-    found: set[int] = set()
-
-    def walk(n: Node) -> None:
-        match n:
-            case Pipe(left, right):
-                found.update(inv.index for inv in first_invocations(right))
-                walk(left)
-                walk(right)
-            case And(left, right) | Or(left, right):
-                walk(left)
-                walk(right)
-            case Group(inner) | Store(inner, _, _):
-                walk(inner)
-            case IfElse(_, then, else_):
-                walk(then)
-                if else_ is not None:
-                    walk(else_)
-            case Switch():
-                for branch in n.branches:
-                    walk(branch)
-            case Invocation():
-                pass
-
-    walk(node)
-    return found
+    found = {inv.index for inv in first_invocations(node.right)} if isinstance(node, Pipe) else set[int]()
+    return found.union(*(stdin_receivers(child) for child in child_nodes(node)))
 
 
 def placeholders_in(invocation: Invocation) -> Iterator[Placeholder]:
@@ -267,16 +244,7 @@ def preflight(
         body_ctx = dataclasses.replace(
             here,
             context=Context.BODY,
-            publisher=Publisher(
-                id=target.owner_id,
-                login=target.owner_login,
-                command_id=target.command_id,
-                command_name=target.name,
-                alias=inv.name,
-                version=target.version,
-                publication=target.publication,
-                pack_id=target.pack_id,
-            ),
+            publisher=target.publisher(inv.name),
         )
         resolved_map = outcome.bodies.setdefault(target.command_id, {})
         seen = expanded.get(target.command_id)

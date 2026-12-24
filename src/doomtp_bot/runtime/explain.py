@@ -204,15 +204,10 @@ def _describe(inv: Any, ctx: ExecContext, runtime: Runtime, resolver: Any, resol
         return InvocationReport(inv.index, inv.name, reason="unknown command")
     spec = resolved.spec
     decision = runtime.policy.check(ctx, spec)
-    required, _ = (
-        runtime.policy.required_role(ctx.channel.id, spec)
-        if hasattr(runtime.policy, "required_role")
-        else (spec.required_role, None)
-    )
+    required, _ = runtime.policy.required_role(ctx.channel.id, spec)
     waiting = runtime.policy.check_cooldown(ctx, spec).info  # reported, not failed on (spec §5.2)
     reason = "" if decision.allowed else (decision.reason or str(decision.code))
-    switched_off = getattr(runtime.policy, "switched_off_by", None)
-    off = switched_off(ctx.channel.id, spec) if switched_off is not None and not decision.allowed else None
+    off = None if decision.allowed else runtime.policy.switched_off_by(ctx.channel.id, spec)
     if off is not None:
         reason = f"{off} off"  # "module off" or "command off"; `module` says which module
     custom = resolved.custom

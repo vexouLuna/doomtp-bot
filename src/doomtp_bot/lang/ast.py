@@ -281,22 +281,26 @@ def endings(node: Node) -> list[Invocation | None]:
     raise TypeError(f"not an AST node: {node!r}")
 
 
-def stores(node: Node) -> list[Store]:
-    """Every variable write in the expression, in source order."""
+def child_nodes(node: Node) -> tuple[Node, ...]:
+    """The expressions directly inside `node`, in source order."""
     match node:
         case Invocation():
-            return []
+            return ()
         case And(left, right) | Or(left, right) | Pipe(left, right):
-            return stores(left) + stores(right)
-        case Group(inner):
-            return stores(inner)
-        case Store(inner, _, _):
-            return [*stores(inner), node]
+            return (left, right)
+        case Group(inner) | Store(inner, _, _):
+            return (inner,)
         case IfElse(_, then, else_):
-            return stores(then) + (stores(else_) if else_ is not None else [])
+            return (then,) if else_ is None else (then, else_)
         case Switch():
-            return [s for branch in node.branches for s in stores(branch)]
+            return tuple(node.branches)
     raise TypeError(f"not an AST node: {node!r}")
+
+
+def stores(node: Node) -> list[Store]:
+    """Every variable write in the expression, in source order."""
+    found = [store for child in child_nodes(node) for store in stores(child)]
+    return [*found, node] if isinstance(node, Store) else found
 
 
 # ── Canonical text form ─────────────────────────────────────────────────────
