@@ -124,7 +124,7 @@ class Harness:
 
 
 @pytest.fixture
-async def h(dbs: Databases, make_backfill_jobs: MakeBackfillJobs) -> AsyncIterator[Harness]:
+async def h(dbs: Databases) -> AsyncIterator[Harness]:
     gate.clear()
     policy = await policy_with_channels(dbs.bot, bot_owner_ids=frozenset({"1"}))
     writer = ChatLogWriter(dbs.chatlog, flush_interval=0.01)
@@ -145,9 +145,6 @@ async def h(dbs: Databases, make_backfill_jobs: MakeBackfillJobs) -> AsyncIterat
             customcmds=commands,
             connect_url=CONNECT_URL,
             history=SimpleNamespace(base_url="https://history.example/api"),
-            backfill=await make_backfill_jobs(
-                BackfillService(conn=dbs.chatlog, writer=writer, provider=FakeProvider(), policy=policy)
-            ),
         ),
     )
     channels = ChannelManager(policy, twitch, writer, default_prefix="!")  # emoji default: see below
@@ -250,8 +247,9 @@ async def test_logins_follow_twitch_by_id_at_startup(h: Harness) -> None:
         asked.append(list(ids))
         return {"100": "DoomTP_New"}
 
+    known = [c.channel_id for c in h.policy.channels()]  # before the sync: its reload may order them anew
     await h.channels.sync_logins(lookup)
-    assert asked == [[c.channel_id for c in h.policy.channels()]]
+    assert asked == [known] and CHANNEL_ID in known
     renamed = h.policy.channel_by_login("doomtp_new")
     assert renamed is not None and renamed.channel_id == CHANNEL_ID
     for sql in (
@@ -498,8 +496,13 @@ async def test_backfill_explains_itself_and_waits_for_the_broadcaster(h: Harness
     assert h.policy.channel_settings(CHANNEL_ID).history_backfill
 
 
-async def test_the_broadcaster_queues_and_cancels_backfill_jobs(h: Harness) -> None:
+async def test_the_broadcaster_queues_and_cancels_backfill_jobs(
+    h: Harness, make_backfill_jobs: MakeBackfillJobs
+) -> None:
     """ADR-0024 §5: queued by hand from chat; anyone may look at the queue."""
+    h.dispatcher.runtime.services.backfill = await make_backfill_jobs(
+        BackfillService(conn=h.dbs.chatlog, writer=h.writer, provider=FakeProvider(), policy=h.policy)
+    )
 
     async def reply(login: str, text: str) -> str:
         await h.say(login, text)

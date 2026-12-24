@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 
 from doomtp_bot.api.keys import ApiKeyService
 from doomtp_bot.api.routes import backfill, bot, commands, data, filters, http_hosts, log, manage, triggers, variables
-from doomtp_bot.api.sessions import SESSION_COOKIE, ReadLimiter
+from doomtp_bot.api.sessions import ReadLimiter
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.roles import BROADCASTER_RANK, GLOBAL, MODERATOR_RANK
 from scripts.dev_api import add_dev_login, parse_moderators
@@ -21,6 +21,9 @@ from tests.test_api_data import (  # noqa: F401  (fixtures)
     CHANNEL_LOGIN,
     PASSWORD,
     app_and_keys,
+    as_broadcaster,
+    as_mod,
+    as_user,
     auth,
     client,
     write_key,
@@ -164,11 +167,7 @@ async def mod(client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService]
     """Sign `client` in as a moderator of doomtp only, as a Twitch sign-in will, and return the CSRF header."""
     app = app_and_keys[0]
     await app.state.policy.mutate(lambda repo: repo.ensure_channel(OTHER_ID, OTHER_LOGIN, Actor(None, "test")))
-    session = app.state.admin_auth.login(
-        role="moderator", user_id=MOD_ID, user_login="mod", channels=frozenset({CHANNEL_LOGIN})
-    )
-    client.cookies.set(SESSION_COOKIE, session.token)
-    return {"X-CSRF-Token": session.csrf}
+    return as_mod(client, app)
 
 
 async def test_the_session_says_who_is_behind_it(client: httpx.AsyncClient, mod: dict[str, str]) -> None:
@@ -242,12 +241,7 @@ async def test_a_moderator_reaches_what_chat_lets_them_and_no_more(
 async def test_a_broadcaster_manages_their_channel_as_in_chat(
     client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService]
 ) -> None:
-    app = app_and_keys[0]
-    session = app.state.admin_auth.login(
-        role="moderator", user_id=CHANNEL_ID, user_login=CHANNEL_LOGIN, channels=frozenset({CHANNEL_LOGIN})
-    )
-    client.cookies.set(SESSION_COOKIE, session.token)
-    csrf = {"X-CSRF-Token": session.csrf}
+    csrf = as_broadcaster(client, app_and_keys[0])
     body = (await client.get("/api/v1/session")).json()
     assert body["channel_roles"] == {CHANNEL_LOGIN: "broadcaster"}
     assert body["channel_ranks"] == {CHANNEL_LOGIN: BROADCASTER_RANK}
@@ -321,9 +315,7 @@ async def test_a_channel_patch_is_checked_before_anything_is_written(client: htt
 @pytest.fixture
 async def user(client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService]) -> dict[str, str]:
     """Sign `client` in as friend, who manages no channel the bot is in."""
-    session = app_and_keys[0].state.admin_auth.login(role="user", user_id="200", user_login="friend")
-    client.cookies.set(SESSION_COOKIE, session.token)
-    return {"X-CSRF-Token": session.csrf}
+    return as_user(client, app_and_keys[0])
 
 
 async def test_a_plain_user_adds_the_bot_to_their_own_channel(client: httpx.AsyncClient, user: dict[str, str]) -> None:
