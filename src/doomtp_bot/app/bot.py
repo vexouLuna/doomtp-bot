@@ -35,7 +35,7 @@ from doomtp_bot.core.health import ComponentHealth, HealthRegistry, Status
 from doomtp_bot.core.links import BotBadges
 from doomtp_bot.core.outbox import Outbox, SendResult
 from doomtp_bot.core.schedule import NextStreams
-from doomtp_bot.core.streams import StreamPoller, StreamStatus
+from doomtp_bot.core.streams import StreamHistory, StreamPoller, StreamStatus
 from doomtp_bot.customcmds.packs import PackService
 from doomtp_bot.customcmds.resolution import CustomCommandLoader, SystemResolver
 from doomtp_bot.customcmds.service import CustomCommandService
@@ -369,6 +369,7 @@ class Bot:
                 status=self.streams,
                 sink=self.dispatcher.handle,
                 conn=self.dbs.bot,
+                history=StreamHistory(self.dbs.chatlog),
             )
             if self.twitch is not None
             else None

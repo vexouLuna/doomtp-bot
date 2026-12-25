@@ -90,7 +90,7 @@ class MessageSearch(BaseModel):
 
 
 class LogPage(BaseModel):
-    """`entries` are messages, notifications or moderation events, told apart by `kind`."""
+    """`entries` are messages, notifications, moderation events or stream changes, told apart by `kind`."""
 
     channel_id: str
     order: str
@@ -180,8 +180,11 @@ async def search_messages(
     return {"query": q, "messages": rows}
 
 
-# A list default must be a module-level singleton (ruff B008); repeat `kind=` for several, all by default.
-_KINDS_QUERY = Query(default=None, description="message, notification or moderation; repeat for several")
+# A list default must be a module-level singleton (ruff B008); repeat `kind=` for several, all but stream by default.
+_KINDS_QUERY = Query(
+    default=None,
+    description="message, notification, moderation or stream; repeat for several. All but stream by default",
+)
 
 
 # ADR-0025, ADR-0026
@@ -202,9 +205,9 @@ async def channel_log(
 ) -> dict[str, Any]:
     """The channel's log as one timeline of messages, notifications and moderation, a page at a time.
     Pass `next` back as `cursor`, with the same filters, for the page after. The public get
-    messages and notifications only; removed messages are in, flagged, unless `hide_removed`."""
+    no moderation. `stream` entries (going live and offline) come only when asked for. Removed messages are in, flagged, unless `hide_removed`."""
     settings = _channel(request, login)
-    kinds = list(kind or timeline.KINDS)
+    kinds = list(kind or timeline.DEFAULT_KINDS)
     if _is_public(caller):
         kinds = [k for k in kinds if k != "moderation"]
         if not kinds:

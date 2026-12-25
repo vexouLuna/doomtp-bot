@@ -7,7 +7,8 @@ channels are joined, and it works in a channel where nobody authorized anything.
 
 Live state is memory-only on purpose: it is stale the moment the process stops, and the first poll
 after a restart rebuilds it. What outlives a restart is which stream each channel was last announced
-with (`stream_announced`, by Helix's `started_at`), so a restart mid-stream doesn't go live again.
+with (`stream_announced`, by Helix's `started_at`), so a restart mid-stream doesn't go live again, and
+every stream's start and end (`streams` in the chat log, ADR-0041), which the log shows.
 """
 
 from __future__ import annotations
@@ -69,6 +70,38 @@ def live_fields(status: StreamStatus | None, channel_id: str) -> dict[str, Any]:
     }
 
 
+class StreamHistory:
+    """`streams` in the chat log: when each stream started and ended (ADR-0041)."""
+
+    def __init__(self, conn: Connection) -> None:
+        self.conn = conn
+
+    async def record(self, live: dict[str, dict[str, Any]], wanted: Sequence[str], at: int) -> None:
+        """One poll's answer: `live` of the `wanted` channels at `at`. A stream no longer live ended when it was
+        last seen, which also holds for one that ended while the bot was down. One that comes back reopens."""
+        rows = [
+            (channel_id, int(datetime.fromisoformat(info["started_at"]).timestamp() * 1000))
+            for channel_id, info in live.items()
+            if info.get("started_at")
+        ]
+        channels, starts = [r[0] for r in rows], [r[1] for r in rows]
+        async with transaction(self.conn):
+            await self.conn.execute(
+                "UPDATE streams s SET ended_at = GREATEST(s.started_at, s.seen_at)"
+                " WHERE s.ended_at IS NULL AND s.channel_id = ANY(%s) AND NOT EXISTS ("
+                "SELECT 1 FROM unnest(%s::text[], %s::bigint[]) AS l(channel_id, started_at)"
+                " WHERE l.channel_id = s.channel_id AND l.started_at = s.started_at)",
+                (list(wanted), channels, starts),
+            )
+            await self.conn.execute(
+                "INSERT INTO streams (channel_id, started_at, seen_at)"
+                " SELECT l.channel_id, l.started_at, %s::bigint FROM unnest(%s::text[], %s::bigint[])"
+                " AS l(channel_id, started_at)"
+                " ON CONFLICT (channel_id, started_at) DO UPDATE SET seen_at = excluded.seen_at, ended_at = NULL",
+                (at, channels, starts),
+            )
+
+
 class StreamPoller:
     """One task that asks Helix who is live and reports the changes."""
 
@@ -81,8 +114,10 @@ class StreamPoller:
         sink: Callable[[StreamStatusChanged], Awaitable[None]] | None = None,
         interval_s: float = INTERVAL_S,
         conn: Connection | None = None,
+        history: StreamHistory | None = None,
     ) -> None:
         self.source = source
+        self.history = history
         self.conn = conn  # where announced streams are kept; None keeps them in memory only
         self.channels = channels
         self.status = status
@@ -127,6 +162,11 @@ class StreamPoller:
                 log.warning("streams.fetch_failed", error=repr(exc))
                 return []
         self.last_error = None
+        if self.history is not None:
+            try:  # the triggers must run even when the log can't be written
+                await self.history.record(found, wanted, now_ms())
+            except Exception:
+                log.exception("streams.record_failed")
         return await self._apply(found, wanted)
 
     async def _apply(self, found: dict[str, dict[str, Any]], wanted: Sequence[str]) -> list[StreamStatusChanged]:

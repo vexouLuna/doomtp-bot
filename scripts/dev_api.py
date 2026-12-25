@@ -307,6 +307,13 @@ async def main(args: argparse.Namespace) -> None:
     await seed(policy, customcmds, packs, triggers=triggers, filters=filters)
     await triggers.reload()
 
+    # A stream that ended and one that is live, for the log's dividers (ADR-0041).
+    minute, at = 60_000, int(time.time() * 1000)
+    await dbs.chatlog.execute(
+        "INSERT INTO streams (channel_id, started_at, seen_at, ended_at) VALUES (%s, %s, %s, %s), (%s, %s, %s, NULL)",
+        (USERS["vexouluna"], at - 170 * minute, at - 125 * minute, at - 125 * minute, USERS["vexouluna"], at, at),
+    )
+
     # The job runtime, as the bot's, over the made-up history service.
     writer = ChatLogWriter(dbs.chatlog)
     writer.start()
