@@ -28,7 +28,8 @@ from doomtp_bot.api.routes.data import (
     Enabled,
     _ignored_json,
     _login_of,
-    _module_specs,
+    _logins_for,
+    _modules_json,
     _policy,
     apply_command_rule,
     command_spec,
@@ -56,12 +57,12 @@ router = APIRouter(prefix="/api/v1", tags=["bot"])
 async def list_admins(request: Request, caller: Caller = ADMIN_READ) -> dict[str, Any]:
     """The owners (set in the bot's configuration) and the admins they added."""
     policy = _policy(request)
-    known = {c.channel_id: c.login for c in policy.channels()}
     owners = sorted(policy.owners)
     admins = sorted(policy.global_admin_ids() - set(owners))
+    logins = await _logins_for(request, [*owners, *admins], policy.channel_logins())
     return {
-        "owners": [{"user_id": u, "login": await _login_of(request, u, known)} for u in owners],
-        "admins": [{"user_id": u, "login": await _login_of(request, u, known)} for u in admins],
+        "owners": [{"user_id": u, "login": logins[u]} for u in owners],
+        "admins": [{"user_id": u, "login": logins[u]} for u in admins],
         "you_manage": _is_owner(request, caller),
     }
 
@@ -114,19 +115,7 @@ async def remove_admin(request: Request, user_id: str, caller: Caller = ADMIN_WR
 @router.get("/global/modules")
 async def global_modules(request: Request, caller: Caller = ADMIN_READ) -> dict[str, Any]:
     """Each module's bot-wide toggle: `null` leaves it to each channel (on unless a channel turns it off)."""
-    policy = _policy(request)
-    specs = await _module_specs(request, GLOBAL)
-    return {
-        "modules": [
-            {
-                "module": m,
-                "enabled": policy.is_enabled(GLOBAL, s),
-                "toggleable": s.toggleable,
-                "kind": kind,
-            }
-            for m, (s, kind) in sorted(specs.items())
-        ]
-    }
+    return {"modules": await _modules_json(request, GLOBAL)}
 
 
 @router.put("/global/modules/{module}")

@@ -1117,10 +1117,7 @@ class _Parser:
                     self.pos += 1
                     return Access(target, "choice", tuple(choices))
                 raise self._error(ParseErrorCode.BAD_PLACEHOLDER, at, hint="choice(a,b) ends with )")
-        start = self.pos
-        while self.pos < self.n and _is_ident_char(self.s[self.pos]):
-            self.pos += 1
-        name = self.s[start : self.pos]
+        name = self._ident()
         if name in OPTION_ACCESSORS and self.s.startswith("(", self.pos):
             end = self.s.find(")", self.pos)
             if end < 0 or "}" in self.s[self.pos : end]:

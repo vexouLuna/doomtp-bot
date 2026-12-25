@@ -16,7 +16,7 @@ import secrets
 from dataclasses import dataclass
 
 from doomtp_bot.clock import now_ms
-from doomtp_bot.storage.db import Connection, Row, fetch_value, outside, transaction
+from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, fetch_value, outside, transaction
 
 PREFIX = "dtb_"
 SCOPES = ("read", "write")
@@ -79,10 +79,7 @@ class ApiKeyService:
         if not presented.startswith(PREFIX):
             return None
         conn = outside(self.conn)  # a stamp another task's rollback must not take back (C99)
-        async with await conn.execute(
-            f"{_SELECT} WHERE key_hash = %s AND revoked_at IS NULL", (fingerprint(presented),)
-        ) as cur:
-            row = await cur.fetchone()
+        row = await fetch_one(conn, f"{_SELECT} WHERE key_hash = %s AND revoked_at IS NULL", (fingerprint(presented),))
         if row is None:
             return None
         await conn.execute("UPDATE api_keys SET last_used_at = %s WHERE id = %s", (now_ms(), row["id"]))
@@ -90,8 +87,8 @@ class ApiKeyService:
 
     async def list(self) -> list[ApiKey]:
         """The keys still in use; revoked ones stay in the table for the audit trail."""
-        async with await outside(self.conn).execute(f"{_SELECT} WHERE revoked_at IS NULL ORDER BY id") as cur:
-            return [_key(row) for row in await cur.fetchall()]
+        rows = await fetch_all(outside(self.conn), f"{_SELECT} WHERE revoked_at IS NULL ORDER BY id")
+        return [_key(row) for row in rows]
 
     async def revoke(self, key_id: int) -> bool:
         async with transaction(self.conn):

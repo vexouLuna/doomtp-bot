@@ -203,7 +203,6 @@ async def _packs_json(request: Request, channel_id: str, *, include_global: bool
         if publication.status != "active":
             continue
         members = await packs.members(pack.id)
-        internal = await packs.internal_names(pack.id)
         found.append(
             {
                 "name": pack.name,
@@ -214,8 +213,7 @@ async def _packs_json(request: Request, channel_id: str, *, include_global: bool
                 # An internal member is only called by the pack's own commands; chat can't type it (ADR-0012).
                 # `role` is the rank the pack sets, which no channel goes under (ADR-0033).
                 "commands": [
-                    {**_custom_json(m), "internal": m.name in internal, "role": m.pack_role or "everyone"}
-                    for m in members
+                    {**_custom_json(m), "internal": m.pack_internal, "role": m.pack_role or "everyone"} for m in members
                 ],
             }
         )

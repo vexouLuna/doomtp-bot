@@ -46,7 +46,7 @@ from doomtp_bot.lang.ast import (
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, parse_template
 from doomtp_bot.runtime import formats, ops
-from doomtp_bot.runtime.context import Args, CommandContext, ExecContext, Publisher, RunCancelled
+from doomtp_bot.runtime.context import Args, CommandContext, ExecContext, RunCancelled
 from doomtp_bot.runtime.ops import ExprError, as_number
 from doomtp_bot.runtime.result import (
     ERROR_CODES,
@@ -131,20 +131,8 @@ class ScopeArgs:
     @classmethod
     def from_text(cls, text: str) -> ScopeArgs:
         """Split free text (e.g. a redemption input) on whitespace, remembering offsets for +raw."""
-        values: list[str] = []
-        offsets: list[int] = []
-        i, n = 0, len(text)
-        while i < n:
-            while i < n and text[i].isspace():
-                i += 1
-            if i >= n:
-                break
-            start = i
-            while i < n and not text[i].isspace():
-                i += 1
-            values.append(text[start:i])
-            offsets.append(start)
-        return cls(tuple(values), text, tuple(offsets))
+        words = list(re.finditer(r"\S+", text))
+        return cls(tuple(w.group() for w in words), text, tuple(w.start() for w in words))
 
     @classmethod
     def of(cls, values: tuple[str, ...], params: dict[str, Any] | None = None) -> ScopeArgs:
@@ -244,7 +232,7 @@ class Executor:
                 return await self._eval(inner, ctx, scope, prev, stdin)
             case IfElse(cond, then, else_):
                 try:
-                    chosen = ops.holds(await self.condition(cond, ctx, scope, prev))
+                    chosen = ops.holds(await self.argument(cond, ctx, scope, prev))
                 except (MissingValue, ExprError, SubstFailed) as exc:
                     return expression_failure(exc)
                 branch = then if chosen else else_
@@ -384,19 +372,7 @@ class Executor:
         assert target is not None
         body_scope = Scope(scope.bodies.get(target.command_id, {}), args, scope.bodies)
         publisher, context = ctx.publisher, ctx.context
-        ctx.publisher, ctx.context = (
-            Publisher(
-                id=target.owner_id,
-                login=target.owner_login,
-                command_id=target.command_id,
-                command_name=target.name,
-                alias=inv.name,
-                version=target.version,
-                publication=target.publication,
-                pack_id=target.pack_id,
-            ),
-            Context.BODY,
-        )
+        ctx.publisher, ctx.context = target.publisher(inv.name), Context.BODY
         try:
             return await self._eval(target.body, ctx, body_scope, prev=stdin, stdin=stdin)
         finally:
@@ -472,10 +448,6 @@ class Executor:
                 expanded[ph.span] = text
             return Keyed(key.value + text, value)
         return await self.expand(arg, ctx, scope, prev, expanded)
-
-    async def condition(self, cond: tuple[Part, ...], ctx: ExecContext, scope: Scope, prev: Result | None) -> Any:
-        """`ifelse`'s condition: a lone placeholder's value, or the text. `ops.holds` decides."""
-        return await self.argument(cond, ctx, scope, prev)
 
     async def expand(
         self,

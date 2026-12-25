@@ -63,6 +63,40 @@ async def test_the_log_is_one_timeline_with_iso_times(
     assert sub["payload"] == {"tier": "1000"} and sub["user"]["display_name"] == "Alice"
 
 
+async def test_the_stream_going_live_and_offline_comes_when_asked_for(
+    client: httpx.AsyncClient, chatlog: Connection, write_key: str
+) -> None:
+    await chatlog.execute(
+        "INSERT INTO streams (channel_id, started_at, seen_at, ended_at) VALUES (%s, %s, %s, %s), (%s, %s, %s, NULL)",
+        (CHANNEL_ID, T, T + 10, T + 10, CHANNEL_ID, T + 40, T + 50),
+    )
+    plain = (await client.get(LOG, headers=auth(write_key))).json()["items"]
+    assert "stream" not in [e["kind"] for e in plain]  # readers from before it aren't sent it
+
+    asked: dict[str, Any] = {"kind": ["message", "stream"], "order": "asc", "limit": 1, "raw": True}
+    found: list[dict[str, Any]] = []
+    cursor = None
+    while True:  # one at a time, so every tie crosses a page
+        params = {**asked, **({"cursor": cursor} if cursor else {})}
+        response = await client.get(LOG, params=params, headers=auth(write_key))
+        assert response.status_code == 200, response.text
+        found += response.json()["items"]
+        cursor = response.json()["next_cursor"]
+        if cursor is None:
+            break
+    assert _ids(found) == [
+        ("message", "m-a"), ("message", "m-b"), ("stream", f"online-{T}"), ("message", "m-c"),
+        ("stream", f"offline-{T}"), ("message", "m-d"), ("stream", f"online-{T + 40}"),
+    ]  # fmt: skip
+    offline, live = found[4], found[6]
+    assert offline["type"] == "offline" and same_time(offline["at"], T + 10) and same_time(offline["started_at"], T)
+    assert live["type"] == "online" and live["ended_at"] is None
+
+    by_user = {"kind": ["message", "stream"], "user": "alice"}
+    narrowed = (await client.get(LOG, params=by_user, headers=auth(write_key))).json()["items"]
+    assert {e["kind"] for e in narrowed} == {"message"}
+
+
 async def test_pages_follow_on_and_times_bound_the_window(
     client: httpx.AsyncClient, chatlog: Connection, write_key: str
 ) -> None:

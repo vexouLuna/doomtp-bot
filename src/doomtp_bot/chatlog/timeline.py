@@ -2,12 +2,13 @@
 
 Two readers want the same thing: the web site's log viewer, which opens on the newest lines and pages
 back, and the VOD archive, which walks a stream's window oldest first to enrich its chat replay. Both get
-**entries** of three kinds, merged in time order:
+**entries** of four kinds, merged in time order:
 
   * `message` — a `messages` row, with its moderation flags and, for a command or the bot's own reply,
     the run that links them (`command_runs`, via `outbound_msgs` for the reply);
   * `notification` — a `chat_notifications` row (subs, raids, announcements…);
-  * `moderation` — a `mod_events` row, with the logins of the target and the moderator.
+  * `moderation` — a `mod_events` row, with the logins of the target and the moderator;
+  * `stream` — a `streams` row's start (`online`) or end (`offline`), only when asked for (ADR-0041).
 
 Pages are keyset pages: the cursor is the last entry's `(at, kind, id)`, so a page is an index range scan
 however deep it is, and rows written while someone pages don't shift what they see. Each kind is read on
@@ -35,11 +36,13 @@ from typing import Any, Literal
 from doomtp_bot.chatlog import events
 from doomtp_bot.chatlog.gaps import gaps_between
 from doomtp_bot.clock import now_ms
-from doomtp_bot.storage.db import Connection
+from doomtp_bot.storage.db import Connection, fetch_all
 
-Kind = Literal["message", "notification", "moderation"]
+Kind = Literal["message", "notification", "moderation", "stream"]
 Order = Literal["asc", "desc"]
-KINDS: tuple[Kind, ...] = ("message", "notification", "moderation")  # the index is the tie-break rank
+KINDS: tuple[Kind, ...] = ("message", "notification", "moderation", "stream")  # the index is the tie-break rank
+# What a read without `kind` gets: `stream` came later, and readers that don't know it must not be sent it.
+DEFAULT_KINDS: tuple[Kind, ...] = ("message", "notification", "moderation")
 
 # A run is written when it ends and a reply when it is sent, both a little after the message they belong
 # to. The window only bounds the lookup to the channel's time index; a run longer than this is not linked.
@@ -132,6 +135,17 @@ _SOURCES = {
         "id",
         "target_user_id",
     ),
+    "stream": _Source(
+        "stream",
+        "SELECT * FROM (SELECT channel_id, 'online-' || started_at AS id, 'online' AS type, started_at AS at,"
+        " started_at, ended_at, NULL::text AS user_id, NULL::text AS raw_format, NULL::text AS raw FROM streams"
+        " UNION ALL SELECT channel_id, 'offline-' || started_at, 'offline', ended_at,"
+        " started_at, ended_at, NULL, NULL, NULL FROM streams WHERE ended_at IS NOT NULL) s",
+        "s",
+        "at",
+        "id",
+        "user_id",
+    ),
 }
 
 
@@ -185,8 +199,7 @@ async def _read_source(
         where += " AND m.deleted_at IS NULL AND m.cleared_at IS NULL"
     direction = "ASC" if order == "asc" else "DESC"
     sql = f"{source.select}{where} ORDER BY {source.at} {direction}, {source.key} {direction} LIMIT %s"
-    async with await conn.execute(sql, (*params, limit + 1)) as cur:
-        return [dict(row) for row in await cur.fetchall()]
+    return await fetch_all(conn, sql, (*params, limit + 1))
 
 
 def _user(user_id: str | None, login: str | None, display_name: str | None = None) -> dict[str, Any] | None:
@@ -316,10 +329,14 @@ def _moderation(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _stream(row: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "stream", **{k: row[k] for k in ("id", "at", "type", "started_at", "ended_at")}}
+
+
 # The live feed (chatlog/live.py) builds the same entries from events still in memory.
 message_entry, notification_entry = _message, _notification
 
-_SHAPE = {"message": _message, "notification": _notification, "moderation": _moderation}
+_SHAPE = {"message": _message, "notification": _notification, "moderation": _moderation, "stream": _stream}
 
 
 async def _link_runs(conn: Connection, channel_id: str, messages: list[dict[str, Any]]) -> None:
@@ -332,25 +349,27 @@ async def _link_runs(conn: Connection, channel_id: str, messages: list[dict[str,
     hi = max(m["at"] for m in messages) + _RUN_SLACK_MS
     runs: dict[str, dict[str, Any]] = {}
     if commands:
-        async with await conn.execute(
+        rows = await fetch_all(
+            conn,
             "SELECT trigger_id AS message_id, run_ref, trigger_type, trigger_id, expr, code, message"
             " FROM command_runs WHERE channel_id = %s AND at BETWEEN %s AND %s"
             " AND trigger_type = 'chat' AND trigger_id = ANY(%s) ORDER BY at",
             (channel_id, lo, hi, commands),
-        ) as cur:
-            for row in await cur.fetchall():
-                runs.setdefault(row["message_id"], row)
+        )
+        for row in rows:
+            runs.setdefault(row["message_id"], row)
     if replies:
-        async with await conn.execute(
+        rows = await fetch_all(
+            conn,
             "SELECT o.twitch_message_id AS message_id, o.run_ref, r.trigger_type, r.trigger_id, r.expr,"
             " r.code, r.message FROM outbound_msgs o"
             " LEFT JOIN command_runs r ON r.run_ref = o.run_ref AND r.channel_id = o.channel_id"
             " WHERE o.channel_id = %s AND o.at BETWEEN %s AND %s AND o.twitch_message_id = ANY(%s)"
             " ORDER BY o.at",
             (channel_id, lo, hi, replies),
-        ) as cur:
-            for row in await cur.fetchall():
-                runs.setdefault(row["message_id"], row)
+        )
+        for row in rows:
+            runs.setdefault(row["message_id"], row)
     for message in messages:
         found = runs.get(message["id"])
         if found is not None:
@@ -367,17 +386,17 @@ async def _link_runs(conn: Connection, channel_id: str, messages: list[dict[str,
 
 async def user_ids_for(conn: Connection, login: str) -> list[str]:
     """Every user id that has gone by `login`, so a filter by name survives renames."""
-    async with await conn.execute(
-        "SELECT DISTINCT user_id FROM user_names WHERE login = %s", (login.lower().lstrip("@"),)
-    ) as cur:
-        return [row["user_id"] for row in await cur.fetchall()]
+    rows = await fetch_all(
+        conn, "SELECT DISTINCT user_id FROM user_names WHERE login = %s", (login.lower().lstrip("@"),)
+    )
+    return [row["user_id"] for row in rows]
 
 
 async def read(
     conn: Connection,
     channel_id: str,
     *,
-    kinds: Sequence[Kind] = KINDS,
+    kinds: Sequence[Kind] = DEFAULT_KINDS,
     since: int | None = None,
     until: int | None = None,
     cursor: Cursor | None = None,
@@ -418,6 +437,20 @@ async def read(
     return entries, Cursor(order, at, rank, key)
 
 
+async def _latest_fills(
+    conn: Connection, channel_id: str, since: int, until: int
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """The latest backfill run of each gap that overlaps the window, in one query rather than one per gap."""
+    rows = await fetch_all(
+        conn,
+        "SELECT DISTINCT ON (gap_from, gap_to) gap_from, gap_to, complete, inserted, error, provider, job_id"
+        " FROM backfill_runs WHERE channel_id = %s AND gap_to > %s AND gap_from < %s"
+        " ORDER BY gap_from, gap_to, at DESC",
+        (channel_id, since, until),
+    )
+    return {(row.pop("gap_from"), row.pop("gap_to")): row for row in rows}
+
+
 async def coverage(conn: Connection, channel_id: str, since: int, until: int | None = None) -> dict[str, Any]:
     """When the bot was listening to `channel_id` between `since` and `until` (now by default), and the holes.
 
@@ -427,11 +460,11 @@ async def coverage(conn: Connection, channel_id: str, since: int, until: int | N
     log has every message of the window that Twitch let it see.
     """
     until = now_ms() if until is None else until
-    async with await conn.execute(
+    sessions = await fetch_all(
+        conn,
         "SELECT started_at, ended_at, end_reason FROM log_sessions WHERE channel_id = %s ORDER BY started_at",
         (channel_id,),
-    ) as cur:
-        sessions = [dict(row) for row in await cur.fetchall()]
+    )
     holes: list[tuple[int, int, str]] = [
         (start, end, "between_sessions")
         for start, end in gaps_between([(s["started_at"], s["ended_at"]) for s in sessions])
@@ -444,19 +477,12 @@ async def coverage(conn: Connection, channel_id: str, since: int, until: int | N
         last_end = sessions[-1]["ended_at"]
         if last_end is not None and last_end < until:
             holes.append((last_end, until, "not_listening"))
+    fills = await _latest_fills(conn, channel_id, since, until)
     gaps: list[dict[str, Any]] = []
     for start, end, reason in holes:
         if end <= since or start >= until:
             continue
-        backfill = None
-        if reason == "between_sessions":
-            async with await conn.execute(
-                "SELECT complete, inserted, error, provider, job_id FROM backfill_runs"
-                " WHERE channel_id = %s AND gap_from = %s AND gap_to = %s ORDER BY at DESC LIMIT 1",
-                (channel_id, start, end),
-            ) as cur:
-                found = await cur.fetchone()
-            backfill = None if found is None else dict(found)
+        backfill = fills.get((start, end)) if reason == "between_sessions" else None
         gaps.append({"from": max(start, since), "to": min(end, until), "reason": reason, "backfill": backfill})
     overlapping = [s for s in sessions if s["started_at"] < until and (s["ended_at"] is None or s["ended_at"] > since)]
     return {

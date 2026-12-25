@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from doomtp_bot.channels.capabilities import BROADCAST, MODERATE, RAIDS
+from doomtp_bot.moderation.automod import MAX_TIMEOUT_S
 from doomtp_bot.modules._common import policy_of, rank, reject_filtered
 from doomtp_bot.modules.services import services
 from doomtp_bot.runtime.context import Args, CommandContext
@@ -27,7 +28,6 @@ from doomtp_bot.runtime.values import ConversionError, convert
 
 MODULE = "moderation"
 DEFAULT_TIMEOUT_S = 600
-MAX_TIMEOUT_S = 1_209_600  # two weeks, Twitch's limit
 MAX_REASON_CHARS = 200
 MAX_ANNOUNCEMENT_CHARS = 500  # Twitch's limit
 MECHO_MAX_LINES = 10

@@ -43,7 +43,7 @@ from vex_platform.jobs.router import jobs_router
 
 from doomtp_bot.api import v2_users
 from doomtp_bot.api.access import Area, Caller, authenticate, check_area, platform_actor
-from doomtp_bot.api.routes.data import _login_of
+from doomtp_bot.api.routes.data import _logins_for
 from doomtp_bot.api.v2_live import live_router
 from doomtp_bot.api.v2_log import log_router
 from doomtp_bot.api.v2_pronouns import pronouns_router
@@ -95,11 +95,13 @@ async def find_actor(request: Request, login: str) -> tuple[str, str] | None:
 async def audit_labels(request: Request, rows: list[dict[str, Any]]) -> None:
     """Each row's channel login as `scope_name`, and a user's login where the row has none (the bot
     records ids), as GET /api/v1/audit's `channel_login` and `actor_login`."""
-    known = {c.channel_id: c.login for c in request.app.state.policy.channels()}
+    known = request.app.state.policy.channel_logins()
+    unnamed = [row for row in rows if row["actor_kind"] == "user" and not row["actor_login"]]
+    logins = await _logins_for(request, (row["actor_id"] for row in unnamed), known)
     for row in rows:
         row["scope_name"] = known.get(row["scope"] or "")
-        if row["actor_kind"] == "user" and not row["actor_login"]:
-            row["actor_login"] = await _login_of(request, row["actor_id"], known)
+    for row in unnamed:
+        row["actor_login"] = logins.get(row["actor_id"])
 
 
 def mount(app: FastAPI, jobs: JobRuntime) -> None:

@@ -10,15 +10,12 @@ from __future__ import annotations
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from doomtp_bot.clock import now_ms
 from doomtp_bot.customcmds.service import NAME_RE, CustomCommand, CustomCommandError, CustomCommandService
 from doomtp_bot.policy.roles import BROADCASTER_RANK, BUILTIN_RANKS, GLOBAL
-from doomtp_bot.storage.db import Connection, Row, fetch_one, transaction
-
-if TYPE_CHECKING:
-    pass
+from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, transaction
 
 # Every built-in module (a test keeps this in step with the registry) plus `custom`, the one custom commands
 # share. Importing the registry here instead would be circular.
@@ -123,21 +120,22 @@ class PackService:
         return self._pack(row) if row else None
 
     async def owned_by(self, owner_user_id: str) -> list[Pack]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT * FROM custom_command_packs WHERE owner_user_id = %s AND status = 'active' ORDER BY name",
             (owner_user_id,),
-        ) as cur:
-            return [self._pack(r) for r in await cur.fetchall()]
+        )
+        return [self._pack(r) for r in rows]
 
     async def members(self, pack_id: str, *, internal: bool | None = None) -> list[CustomCommand]:
         """The pack's commands; `internal=False` only the ones a channel can type, `True` only its helpers."""
         flag = "" if internal is None else (" AND m.internal" if internal else " AND NOT m.internal")
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             f"{self._member_select()} JOIN custom_command_pack_members m ON m.command_id = c.id"
             f" WHERE m.pack_id = %s AND c.status = 'active'{flag} ORDER BY c.name",
             (pack_id,),
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return [self.commands._command(r) for r in rows]
 
     async def internal_member(self, pack_id: str, name: str) -> CustomCommand | None:
@@ -151,11 +149,10 @@ class PackService:
         return self.commands._command(row) if row else None
 
     def _member_select(self) -> str:
-        """A command with its member row's rank, for a query that joins `custom_command_pack_members m`."""
-        return self.commands._SELECT.replace("SELECT c.*", "SELECT c.*, m.role AS member_role", 1)
-
-    async def internal_names(self, pack_id: str) -> set[str]:
-        return {c.name for c in await self.members(pack_id, internal=True)}
+        """A command with its member row's rank and `internal`, for a query that joins
+        `custom_command_pack_members m`."""
+        columns = "SELECT c.*, m.role AS member_role, m.internal AS member_internal"
+        return self.commands._SELECT.replace("SELECT c.*", columns, 1)
 
     async def system_pack(self, name: str) -> Pack | None:
         row = await fetch_one(
@@ -169,14 +166,14 @@ class PackService:
         """Every member of every system pack, with whether it is internal. They resolve by name with the
         sentinels, so no channel has to publish them (ADR-0019)."""
         select = self.commands._SELECT.replace("SELECT c.*", self._WITH_PACK + ", m.internal AS member_internal", 1)
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             f"{select}"
             " JOIN custom_command_pack_members m ON m.command_id = c.id"
             " JOIN custom_command_packs k ON k.id = m.pack_id"
             " WHERE k.system_version IS NOT NULL AND k.status = 'active' AND c.status = 'active'"
             " ORDER BY c.name",
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return [(self.commands._command(r), self._pack_of(r), bool(r["member_internal"])) for r in rows]
 
     async def publications_in(
@@ -184,26 +181,18 @@ class PackService:
     ) -> list[tuple[PackPublication, Pack]]:
         scopes = (channel_id, GLOBAL) if include_global else (channel_id,)
         placeholders = ", ".join("%s" for _ in scopes)
-        async with await self.conn.execute(
-            "SELECT p.*, k.id AS pack_id_, k.owner_user_id, k.name, k.summary, k.status AS pack_status,"
-            " k.system_version"
+        rows = await fetch_all(
+            self.conn,
+            "SELECT k.*, p.channel_id, p.pack_id, p.published_by, p.status AS pub_status"
             " FROM custom_command_pack_publications p"
             f" JOIN custom_command_packs k ON k.id = p.pack_id WHERE p.channel_id IN ({placeholders})"
             " AND k.status = 'active' ORDER BY k.name",
             scopes,
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return [
             (
-                PackPublication(r["channel_id"], r["pack_id"], r["published_by"], r["status"]),
-                Pack(
-                    r["pack_id_"],
-                    r["owner_user_id"],
-                    r["name"],
-                    r["summary"] or "",
-                    r["pack_status"],
-                    r["system_version"],
-                ),
+                PackPublication(r["channel_id"], r["pack_id"], r["published_by"], r["pub_status"]),
+                self._pack(r),
             )
             for r in rows
         ]
@@ -228,21 +217,19 @@ class PackService:
         """A command named `name` offered by a pack published here, else by one published globally.
         Internal members aren't offered: only their own pack's bodies reach them."""
         select = self.commands._SELECT.replace("SELECT c.*", self._WITH_PACK + ", m.role AS member_role", 1)
-        for scope in (channel_id, GLOBAL):
-            row = await fetch_one(
-                self.conn,
-                f"{select}"
-                " JOIN custom_command_pack_members m ON m.command_id = c.id"
-                " JOIN custom_command_packs k ON k.id = m.pack_id"
-                " JOIN custom_command_pack_publications p ON p.pack_id = k.id"
-                " WHERE p.channel_id = %s AND p.status = 'active' AND k.status = 'active'"
-                " AND c.status = 'active' AND NOT m.internal AND c.name = %s"
-                " ORDER BY p.created_at, k.id LIMIT 1",  # `conflicts` keeps it to one; old rows, the first
-                (scope, name.lower()),
-            )
-            if row is not None:
-                return self.commands._command(row), self._pack_of(row)
-        return None
+        row = await fetch_one(
+            self.conn,
+            f"{select}"
+            " JOIN custom_command_pack_members m ON m.command_id = c.id"
+            " JOIN custom_command_packs k ON k.id = m.pack_id"
+            " JOIN custom_command_pack_publications p ON p.pack_id = k.id"
+            " WHERE p.channel_id IN (%s, %s) AND p.status = 'active' AND k.status = 'active'"
+            " AND c.status = 'active' AND NOT m.internal AND c.name = %s"
+            # `conflicts` keeps it to one per scope; old rows, the first
+            " ORDER BY p.channel_id = %s, p.created_at, k.id LIMIT 1",
+            (channel_id, GLOBAL, name.lower(), GLOBAL),
+        )
+        return (self.commands._command(row), self._pack_of(row)) if row else None
 
     # ── writes ──────────────────────────────────────────────────────────────
     async def create(

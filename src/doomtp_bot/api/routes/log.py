@@ -20,12 +20,14 @@ from doomtp_bot.api.access import (
 from doomtp_bot.api.routes.data import (
     MAX_ROWS,
     _channel,
-    _login_of,
+    _logins_for,
     _policy,
+    _twitch_user,
 )
 from doomtp_bot.api.routes.session import client_address
 from doomtp_bot.audit.log import read_audit
 from doomtp_bot.chatlog import queries, timeline
+from doomtp_bot.storage.db import fetch_all
 
 router = APIRouter(prefix="/api/v1", tags=["data"])
 
@@ -88,7 +90,7 @@ class MessageSearch(BaseModel):
 
 
 class LogPage(BaseModel):
-    """`entries` are messages, notifications or moderation events, told apart by `kind`."""
+    """`entries` are messages, notifications, moderation events or stream changes, told apart by `kind`."""
 
     channel_id: str
     order: str
@@ -152,12 +154,13 @@ async def command_runs(
 ) -> dict[str, Any]:
     settings = _channel(request, login)
     conn = deps.chatlog_db(request)
-    async with await conn.execute(
+    rows = await fetch_all(
+        conn,
         "SELECT user_id, trigger_type, expr, code, message, duration_ms, cancelled_reason, at"
         " FROM command_runs WHERE channel_id = %s ORDER BY at DESC LIMIT %s",
         (settings.channel_id, limit),
-    ) as cur:
-        return {"runs": [dict(row) for row in await cur.fetchall()]}
+    )
+    return {"runs": [dict(row) for row in rows]}
 
 
 # architecture §3.3
@@ -177,8 +180,11 @@ async def search_messages(
     return {"query": q, "messages": rows}
 
 
-# A list default must be a module-level singleton (ruff B008); repeat `kind=` for several, all by default.
-_KINDS_QUERY = Query(default=None, description="message, notification or moderation; repeat for several")
+# A list default must be a module-level singleton (ruff B008); repeat `kind=` for several, all but stream by default.
+_KINDS_QUERY = Query(
+    default=None,
+    description="message, notification, moderation or stream; repeat for several. All but stream by default",
+)
 
 
 # ADR-0025, ADR-0026
@@ -199,9 +205,9 @@ async def channel_log(
 ) -> dict[str, Any]:
     """The channel's log as one timeline of messages, notifications and moderation, a page at a time.
     Pass `next` back as `cursor`, with the same filters, for the page after. The public get
-    messages and notifications only; removed messages are in, flagged, unless `hide_removed`."""
+    no moderation. `stream` entries (going live and offline) come only when asked for. Removed messages are in, flagged, unless `hide_removed`."""
     settings = _channel(request, login)
-    kinds = list(kind or timeline.KINDS)
+    kinds = list(kind or timeline.DEFAULT_KINDS)
     if _is_public(caller):
         kinds = [k for k in kinds if k != "moderation"]
         if not kinds:
@@ -256,7 +262,7 @@ async def audit(
     """The newest changes first, a page at a time: pass `next` back as `before`. A moderator sees the
     channels they manage; anyone signed in sees their own changes everywhere with `actor=me`."""
     conn, policy = deps.bot_db(request), _policy(request)
-    known = {c.channel_id: c.login for c in policy.channels()}
+    known = policy.channel_logins()
     own = actor == "me"
     actor_id: str | None = None
     if own:
@@ -264,9 +270,7 @@ async def audit(
             raise HTTPException(status_code=400, detail="actor=me needs a Twitch sign-in")
         actor_id = caller.user_id
     elif actor is not None:
-        user = await deps.twitch(request).resolve_user(actor)
-        if user is None:
-            raise HTTPException(status_code=404, detail=f"no Twitch user named {actor}")
+        user = await _twitch_user(request, actor)
         actor_id = user["id"]
     scope: dict[str, Any] = {}
     if channel is not None:
@@ -282,7 +286,8 @@ async def audit(
         else:
             scope["channel_ids"] = [c.channel_id for c in policy.channels() if caller.manages(c.login)]
     found = await read_audit(conn, limit=limit, before_id=before, actor_user_id=actor_id, action=action, **scope)
+    logins = await _logins_for(request, (entry.get("actor_user_id") for entry in found), known)
     for entry in found:
         entry["channel_login"] = known.get(entry.get("channel_id") or "")
-        entry["actor_login"] = await _login_of(request, entry.get("actor_user_id"), known)
+        entry["actor_login"] = logins.get(entry.get("actor_user_id") or "")
     return {"entries": found, "next": found[-1]["id"] if len(found) == limit else None}

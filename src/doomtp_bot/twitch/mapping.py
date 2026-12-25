@@ -91,6 +91,10 @@ def _plain(value: Any, depth: int = 0) -> Any:
     return str(value)
 
 
+def _person(user: Any) -> dict[str, Any]:
+    return {"id": user.id, "name": user.name, "display": user.display_name or user.name}
+
+
 def follow(payload: Any) -> ChatNotification:
     """twitchio.ChannelFollow → ChatNotification(type="follow"). Moderator tier only (ADR-0007)."""
     user = payload.user
@@ -103,7 +107,7 @@ def follow(payload: Any) -> ChatNotification:
         payload={
             "system_message": f"{user.display_name or user.name} followed",
             "text": "",
-            "user": {"id": user.id, "name": user.name, "display": user.display_name or user.name},
+            "user": _person(user),
             "followed_at": at,
         },
         sent_at=at,
@@ -124,7 +128,7 @@ def redemption(payload: Any) -> ChatNotification:
             "system_message": f"{user.display_name or user.name} redeemed {reward.title}",
             "text": text,
             "input": text,  # {event.input} is the redemption's own text (architecture §7)
-            "user": {"id": user.id, "name": user.name, "display": user.display_name or user.name},
+            "user": _person(user),
             "reward": {"id": reward.id, "title": reward.title, "cost": reward.cost},
             "status": getattr(payload, "status", ""),
         },
@@ -152,9 +156,7 @@ def cheer(payload: Any) -> ChatNotification:
             "text": payload.message or "",
             "bits": bits,
             "anonymous": anonymous,
-            "user": None
-            if user is None
-            else {"id": user.id, "name": user.name, "display": user.display_name or user.name},
+            "user": None if user is None else _person(user),
         },
         sent_at=at,
     )

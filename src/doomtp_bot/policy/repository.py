@@ -12,7 +12,7 @@ from doomtp_bot.lang.altprefix import dump_alt_prefixes
 from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.policy.roles import GLOBAL
 from doomtp_bot.policy.settings import CHANNEL_COLUMNS
-from doomtp_bot.storage.db import Connection, fetch_one, fetch_value, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_one, fetch_value, transaction
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,15 +170,16 @@ class PolicyRepository:
             return bool(cur.rowcount)
 
     async def members(self, role_id: int) -> list[tuple[str, str | None, int | None]]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT user_id, user_login, expires_at FROM role_members WHERE role_id = %s ORDER BY user_login",
             (role_id,),
-        ) as cur:
-            return [(r["user_id"], r["user_login"], r["expires_at"]) for r in await cur.fetchall()]
+        )
+        return [(r["user_id"], r["user_login"], r["expires_at"]) for r in rows]
 
     async def global_admin_logins(self) -> dict[str, str | None]:
-        async with await self.conn.execute("SELECT user_id, user_login FROM global_admins") as cur:
-            return {r["user_id"]: r["user_login"] for r in await cur.fetchall()}
+        rows = await fetch_all(self.conn, "SELECT user_id, user_login FROM global_admins")
+        return {r["user_id"]: r["user_login"] for r in rows}
 
     async def set_global_admin(self, user_id: str, user_login: str, enabled: bool, actor: Actor) -> None:
         async with transaction(self.conn):

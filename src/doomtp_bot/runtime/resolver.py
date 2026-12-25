@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from doomtp_bot.runtime.context import Publisher
 from doomtp_bot.runtime.registry import CommandRegistry, Handler
 from doomtp_bot.runtime.spec import CommandSpec
 
@@ -35,6 +36,19 @@ class CustomTarget:
     pack_id: str | None = None
     #: A system pack member: a sentinel, so it doesn't count toward the custom command depth.
     system: bool = False
+
+    def publisher(self, alias: str) -> Publisher:
+        """Whose rules the body runs under when called as `alias`."""
+        return Publisher(
+            id=self.owner_id,
+            login=self.owner_login,
+            command_id=self.command_id,
+            command_name=self.name,
+            alias=alias,
+            version=self.version,
+            publication=self.publication,
+            pack_id=self.pack_id,
+        )
 
 
 @dataclass(frozen=True, slots=True)

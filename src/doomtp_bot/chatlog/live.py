@@ -86,12 +86,7 @@ class LiveFeed:
     def message(self, msg: ChatMessage, *, is_command: bool) -> None:
         if not self._subs.get(msg.channel_id):
             return  # nobody listening: don't build the entry
-        if msg.raw_event is not None:
-            raw_format, raw = "eventsub", msg.raw_event
-        elif msg.raw_line is not None:
-            raw_format, raw = "irc", {"line": msg.raw_line}
-        else:
-            raw_format, raw = "legacy", legacy.message(msg)
+        raw, raw_format = legacy.as_stored(msg.raw_event, msg.raw_line, lambda: legacy.message(msg))
         row = {
             "message_id": msg.message_id, "sent_at": msg.sent_at, "user_id": msg.user_id,
             "user_login": msg.user_login, "text": msg.text, "is_self": msg.is_self, "is_command": is_command,
@@ -103,12 +98,7 @@ class LiveFeed:
     def notification(self, n: ChatNotification) -> None:
         if not self._subs.get(n.channel_id):
             return
-        if n.raw_event is not None:
-            raw_format, raw = "eventsub", n.raw_event
-        elif n.raw_line is not None:
-            raw_format, raw = "irc", {"line": n.raw_line}
-        else:
-            raw_format, raw = "legacy", legacy.notification(n)
+        raw, raw_format = legacy.as_stored(n.raw_event, n.raw_line, lambda: legacy.notification(n))
         row = {
             "id": n.id, "sent_at": n.sent_at, "user_id": n.user_id, "user_login": None, "display_name": None,
             "type": n.type, "source": n.source, "raw_format": raw_format, "raw": raw, "enrichment": None,

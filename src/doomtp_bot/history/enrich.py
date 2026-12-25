@@ -28,7 +28,7 @@ import structlog
 from doomtp_bot.chatlog.events import mentioned
 from doomtp_bot.clock import now_ms
 from doomtp_bot.core.events import ChatMessage
-from doomtp_bot.storage.db import Connection, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_one, transaction
 
 log = structlog.get_logger(__name__)
 
@@ -139,24 +139,24 @@ class FillEnrichment:
         return {i: known[i] for i in ids if i in known}
 
     async def _cached(self, ids: set[str]) -> dict[str, dict[str, Any]]:
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT emote_id, set_id, owner_id, formats, source FROM emotes WHERE emote_id = ANY(%s)",
             (list(ids),),
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return {r["emote_id"]: _emote(r["set_id"], r["owner_id"], r["formats"], r["source"]) for r in rows}
 
     async def _from_log(self, ids: set[str]) -> dict[str, dict[str, Any]]:
         """The emote as EventSub described it in this channel's own log."""
-        async with await self.conn.execute(
+        rows = await fetch_all(
+            self.conn,
             "SELECT DISTINCT ON (f->'emote'->>'id') f->'emote' AS emote FROM messages m,"
             " jsonb_array_elements(CASE WHEN jsonb_typeof(m.raw->'message'->'fragments') = 'array'"
             " THEN m.raw->'message'->'fragments' ELSE '[]' END) f"
             " WHERE m.channel_id = %s AND m.raw_format = 'eventsub' AND f->>'type' = 'emote'"
             " AND f->'emote'->>'id' = ANY(%s)",
             (self.channel_id, list(ids)),
-        ) as cur:
-            rows = await cur.fetchall()
+        )
         return {
             (e := r["emote"])["id"]: _emote(e.get("emote_set_id"), e.get("owner_id"), e.get("format"), "log")
             for r in rows
@@ -224,13 +224,13 @@ class FillEnrichment:
 
     async def _from_names(self, name: str, at: int) -> dict[str, Any] | None:
         """Who went by that name nearest the time: the last to take it before, else the first after."""
-        async with await self.conn.execute(
+        row = await fetch_one(
+            self.conn,
             "SELECT user_id, login, display_name FROM user_names"
             " WHERE lower(login) = %s OR lower(display_name) = %s"
             " ORDER BY seen_from <= %s DESC, abs(seen_from - %s) LIMIT 1",
             (name, name, at, at),
-        ) as cur:
-            row = await cur.fetchone()
+        )
         if row is None:
             return None
         return {"user_id": row["user_id"], "user_login": row["login"], "user_name": row["display_name"],

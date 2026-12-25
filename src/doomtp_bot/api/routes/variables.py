@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -18,8 +17,9 @@ from doomtp_bot.api.access import (
 from doomtp_bot.api.routes.data import (
     MAX_ROWS,
     _channel,
-    _login_of,
+    _logins_for,
     _policy,
+    _twitch_user,
 )
 from doomtp_bot.runtime.variables import (
     LIMIT_COLUMNS,
@@ -48,12 +48,6 @@ async def _user_id(request: Request, login: str) -> str:
     if found is None:
         raise HTTPException(status_code=404, detail=f"no Twitch user named {login.lstrip('@')}")
     return str(found["id"])
-
-
-async def _logins_for(request: Request, user_ids: set[str], known: dict[str, str]) -> dict[str, str | None]:
-    ids = sorted(user_ids)
-    found = await asyncio.gather(*(_login_of(request, uid, known) for uid in ids))
-    return dict(zip(ids, found, strict=True))
 
 
 def _checked_name(name: str | None) -> str | None:
@@ -98,7 +92,7 @@ async def channel_variables(
     def publisher_of(e: Any) -> str | None:
         return e.key.key1 if ns.startswith("publisher") else None
 
-    known = {c.channel_id: c.login for c in _policy(request).channels()}
+    known = _policy(request).channel_logins()
     ids = {i for e in entries for i in (e.updated_by, chatter_of(e), publisher_of(e)) if i}
     logins = await _logins_for(request, ids, known)
     rows = []
@@ -130,7 +124,7 @@ async def channel_variable_top(
     settings = _channel(request, login)
     store = deps.variable_store(request)
     rows = await store.top("channel.chatter", settings.channel_id, "", _checked_name(name) or name, count)
-    known = {c.channel_id: c.login for c in _policy(request).channels()}
+    known = _policy(request).channel_logins()
     logins = await _logins_for(request, {uid for uid, _ in rows}, known)
     return {
         "name": name,
@@ -183,17 +177,18 @@ async def _apply_limits(request: Request, kind: str, owner_id: str, body: Limits
 async def variable_limits(request: Request, caller: Caller = ADMIN_READ) -> dict[str, Any]:
     store = deps.variable_store(request)
     defaults = await store.defaults()
-    known = {c.channel_id: c.login for c in request.app.state.policy.channels()}
+    overrides = await store.overrides()
+    logins = await _logins_for(request, (o[1] for o in overrides), _policy(request).channel_logins())
     return {
         "defaults": _limits_json(defaults),
         "overrides": [
             {
                 "owner_kind": kind,
                 "owner_id": owner_id,
-                "owner_login": await _login_of(request, owner_id, known),  # the list shows people, not ids
+                "owner_login": logins[owner_id],  # the list shows people, not ids
                 **_limits_json(o),
             }
-            for kind, owner_id, o in await store.overrides()
+            for kind, owner_id, o in overrides
         ],
     }
 
@@ -212,9 +207,7 @@ async def set_owner_limits(
     """One channel's, publisher's or chatter's override, by Twitch login."""
     if kind not in OWNER_KINDS:
         raise HTTPException(status_code=404, detail=f"owner kind must be one of {', '.join(OWNER_KINDS)}")
-    found = await deps.twitch(request).resolve_user(user)
-    if found is None:
-        raise HTTPException(status_code=404, detail=f"no Twitch user named {user}")
+    found = await _twitch_user(request, user)
     await _apply_limits(request, kind, found["id"], body, caller)
     store = deps.variable_store(request)
     own = await store.override(kind, found["id"])

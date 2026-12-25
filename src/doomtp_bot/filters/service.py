@@ -21,12 +21,21 @@ from doomtp_bot.filters.matcher import Action, ChannelFilter, FilterEntry, Filte
 from doomtp_bot.filters.matcher import compile_entry as _compile
 from doomtp_bot.filters.slurs import slur_filter
 from doomtp_bot.policy.roles import GLOBAL
-from doomtp_bot.storage.db import Connection, fetch_value, transaction
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_value, transaction
 
 log = structlog.get_logger(__name__)
 
 KINDS: tuple[Kind, ...] = ("word", "wildcard", "regex", "allow")
 ACTIONS: tuple[Action, ...] = ("mask", "replace", "tag", "block")
+
+
+def _check(entry: FilterEntry) -> None:
+    """Raises FilterError before anything is stored."""
+    if entry.kind not in KINDS:
+        raise FilterError(f"kind must be one of: {', '.join(KINDS)}")
+    if entry.action not in ACTIONS:
+        raise FilterError(f"action must be one of: {', '.join(ACTIONS)}")
+    _compile(entry)
 
 
 class FilterService:
@@ -38,22 +47,22 @@ class FilterService:
 
     async def reload(self) -> None:
         entries: dict[str, list[FilterEntry]] = {}
-        async with await self.conn.execute(
-            "SELECT id, channel_id, pattern, kind, action, category, replacement, enabled FROM filters"
-        ) as cur:
-            for row in await cur.fetchall():
-                entries.setdefault(row["channel_id"], []).append(
-                    FilterEntry(
-                        id=row["id"],
-                        channel_id=row["channel_id"],
-                        pattern=row["pattern"],
-                        kind=row["kind"],
-                        action=row["action"],
-                        category=row["category"] or "",
-                        replacement=row["replacement"] or "",
-                        enabled=bool(row["enabled"]),
-                    )
+        rows = await fetch_all(
+            self.conn, "SELECT id, channel_id, pattern, kind, action, category, replacement, enabled FROM filters"
+        )
+        for row in rows:
+            entries.setdefault(row["channel_id"], []).append(
+                FilterEntry(
+                    id=row["id"],
+                    channel_id=row["channel_id"],
+                    pattern=row["pattern"],
+                    kind=row["kind"],
+                    action=row["action"],
+                    category=row["category"] or "",
+                    replacement=row["replacement"] or "",
+                    enabled=bool(row["enabled"]),
                 )
+            )
         self._entries = entries
         self._compiled = {}
 
@@ -115,12 +124,7 @@ class FilterService:
         actor_user_id: str | None,
         via: str,
     ) -> FilterEntry:
-        if kind not in KINDS:
-            raise FilterError(f"kind must be one of: {', '.join(KINDS)}")
-        if action not in ACTIONS:
-            raise FilterError(f"action must be one of: {', '.join(ACTIONS)}")
-        entry = FilterEntry(0, channel_id, pattern, kind, action, category, replacement)
-        _compile(entry)  # raises FilterError before anything is stored
+        _check(FilterEntry(0, channel_id, pattern, kind, action, category, replacement))
         async with transaction(self.conn):
             entry_id = await fetch_value(
                 self.conn,
@@ -177,11 +181,7 @@ class FilterService:
         if unknown:
             raise FilterError(f"can't change {', '.join(sorted(unknown))}")
         entry = replace(current, **fields)  # type: ignore[arg-type]
-        if entry.kind not in KINDS:
-            raise FilterError(f"kind must be one of: {', '.join(KINDS)}")
-        if entry.action not in ACTIONS:
-            raise FilterError(f"action must be one of: {', '.join(ACTIONS)}")
-        _compile(entry)
+        _check(entry)
         changed = {k: v for k, v in fields.items() if getattr(current, k) != v}
         if not changed:
             return current

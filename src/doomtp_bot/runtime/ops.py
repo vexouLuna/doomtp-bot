@@ -214,17 +214,22 @@ def template_text(value: Any) -> str:
     return value
 
 
+def units(seconds: int) -> list[str]:
+    """Whole seconds as their non-zero units, largest first: 3725 → `1h`, `2m`, `5s`."""
+    parts = list[str]()
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        if seconds >= size or (unit == "s" and not parts):
+            parts.append(f"{seconds // size}{unit}")
+            seconds %= size
+    return parts
+
+
 def human(value: Any) -> str:
     """`:human`: a number of seconds as short text, its two largest units: 3725 → `1h 2m`."""
     seconds = as_number(value)
     if seconds is None or seconds < 0:
         raise ExprError(ErrorCode.E_TYPE, f":human needs a number of seconds, not {_describe(value)}")
-    rest, parts = int(seconds), list[str]()
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
-        if rest >= size or (unit == "s" and not parts):
-            parts.append(f"{rest // size}{unit}")
-            rest %= size
-    return " ".join(parts[:2])
+    return " ".join(units(int(seconds))[:2])
 
 
 BINARY_COMMANDS = {"add": "+", "sub": "-", "mul": "*", "div": "/", "idiv": "//", "mod": "%"}
