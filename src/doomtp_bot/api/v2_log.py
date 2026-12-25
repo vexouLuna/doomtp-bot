@@ -113,7 +113,17 @@ class ModerationEntry(_Model):
     raw: RawRow | None = Field(None, description="Only with `raw=true`")
 
 
-Entry = Annotated[MessageEntry | NotificationEntry | ModerationEntry, Field(discriminator="kind")]
+class StreamEntry(_Model):
+    kind: Literal["stream"]
+    id: str
+    at: UtcDatetime
+    type: Literal["online", "offline"]
+    started_at: UtcDatetime
+    ended_at: UtcDatetime | None = Field(description="When it was last seen live; null while it is")
+    raw: RawRow | None = Field(None, description="Only with `raw=true`; it has no stored row")
+
+
+Entry = Annotated[MessageEntry | NotificationEntry | ModerationEntry | StreamEntry, Field(discriminator="kind")]
 
 
 class LogSession(_Model):
@@ -175,7 +185,7 @@ def _time(ms: int | None) -> dt.datetime | None:
     return None if ms is None else dt.datetime.fromtimestamp(ms / 1000, dt.UTC)
 
 
-_TIMES = ("at", "received_at", "deleted_at", "cleared_at")
+_TIMES = ("at", "received_at", "deleted_at", "cleared_at", "started_at", "ended_at")
 
 
 def _entry(entry: dict[str, Any]) -> dict[str, Any]:
@@ -214,7 +224,9 @@ def log_router() -> APIRouter:
         order: timeline.Order = "desc",
         kind: Annotated[
             list[timeline.Kind] | None,
-            Query(description="message, notification or moderation; repeat for several"),
+            Query(
+                description="message, notification, moderation or stream; repeat for several. All but stream by default"
+            ),
         ] = None,
         user: Annotated[str | None, Query(min_length=1, max_length=40, description="A login, old ones too")] = None,
         q: Annotated[str | None, Query(min_length=1, max_length=queries.MAX_QUERY_CHARS)] = None,
@@ -225,10 +237,10 @@ def log_router() -> APIRouter:
         caller: Caller = LOG_READ,
     ) -> Page[Any]:
         """The channel's messages, notifications and moderation as one timeline, a page at a time: pass
-        `next_cursor` back as `cursor`, with the same filters. The public get messages and notifications
-        only; removed messages are in, flagged by `deleted_at` and `cleared_at`, unless `hide_removed`."""
+        `next_cursor` back as `cursor`, with the same filters. The public get no moderation. `stream` entries
+        (the stream going live and offline) come only when asked for by `kind`. Removed messages are in, flagged by `deleted_at` and `cleared_at`, unless `hide_removed`."""
         settings = _channel(request, login)
-        kinds = list(kind or timeline.KINDS)
+        kinds = list(kind or timeline.DEFAULT_KINDS)
         if _is_public(caller):
             kinds = [k for k in kinds if k != "moderation"]
             if not kinds:

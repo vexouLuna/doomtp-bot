@@ -2,12 +2,13 @@
 
 Two readers want the same thing: the web site's log viewer, which opens on the newest lines and pages
 back, and the VOD archive, which walks a stream's window oldest first to enrich its chat replay. Both get
-**entries** of three kinds, merged in time order:
+**entries** of four kinds, merged in time order:
 
   * `message` — a `messages` row, with its moderation flags and, for a command or the bot's own reply,
     the run that links them (`command_runs`, via `outbound_msgs` for the reply);
   * `notification` — a `chat_notifications` row (subs, raids, announcements…);
-  * `moderation` — a `mod_events` row, with the logins of the target and the moderator.
+  * `moderation` — a `mod_events` row, with the logins of the target and the moderator;
+  * `stream` — a `streams` row's start (`online`) or end (`offline`), only when asked for (ADR-0041).
 
 Pages are keyset pages: the cursor is the last entry's `(at, kind, id)`, so a page is an index range scan
 however deep it is, and rows written while someone pages don't shift what they see. Each kind is read on
@@ -37,9 +38,11 @@ from doomtp_bot.chatlog.gaps import gaps_between
 from doomtp_bot.clock import now_ms
 from doomtp_bot.storage.db import Connection, fetch_all
 
-Kind = Literal["message", "notification", "moderation"]
+Kind = Literal["message", "notification", "moderation", "stream"]
 Order = Literal["asc", "desc"]
-KINDS: tuple[Kind, ...] = ("message", "notification", "moderation")  # the index is the tie-break rank
+KINDS: tuple[Kind, ...] = ("message", "notification", "moderation", "stream")  # the index is the tie-break rank
+# What a read without `kind` gets: `stream` came later, and readers that don't know it must not be sent it.
+DEFAULT_KINDS: tuple[Kind, ...] = ("message", "notification", "moderation")
 
 # A run is written when it ends and a reply when it is sent, both a little after the message they belong
 # to. The window only bounds the lookup to the channel's time index; a run longer than this is not linked.
@@ -131,6 +134,17 @@ _SOURCES = {
         "at",
         "id",
         "target_user_id",
+    ),
+    "stream": _Source(
+        "stream",
+        "SELECT * FROM (SELECT channel_id, 'online-' || started_at AS id, 'online' AS type, started_at AS at,"
+        " started_at, ended_at, NULL::text AS user_id, NULL::text AS raw_format, NULL::text AS raw FROM streams"
+        " UNION ALL SELECT channel_id, 'offline-' || started_at, 'offline', ended_at,"
+        " started_at, ended_at, NULL, NULL, NULL FROM streams WHERE ended_at IS NOT NULL) s",
+        "s",
+        "at",
+        "id",
+        "user_id",
     ),
 }
 
@@ -315,10 +329,14 @@ def _moderation(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _stream(row: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "stream", **{k: row[k] for k in ("id", "at", "type", "started_at", "ended_at")}}
+
+
 # The live feed (chatlog/live.py) builds the same entries from events still in memory.
 message_entry, notification_entry = _message, _notification
 
-_SHAPE = {"message": _message, "notification": _notification, "moderation": _moderation}
+_SHAPE = {"message": _message, "notification": _notification, "moderation": _moderation, "stream": _stream}
 
 
 async def _link_runs(conn: Connection, channel_id: str, messages: list[dict[str, Any]]) -> None:
@@ -378,7 +396,7 @@ async def read(
     conn: Connection,
     channel_id: str,
     *,
-    kinds: Sequence[Kind] = KINDS,
+    kinds: Sequence[Kind] = DEFAULT_KINDS,
     since: int | None = None,
     until: int | None = None,
     cursor: Cursor | None = None,

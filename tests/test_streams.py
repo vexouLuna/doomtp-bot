@@ -11,10 +11,10 @@ import pytest
 from doomtp_bot.channels.capabilities import CapabilityProbe, granted_by, tier_for
 from doomtp_bot.channels.manager import ChannelManager
 from doomtp_bot.core.events import StreamStatusChanged
-from doomtp_bot.core.streams import StreamPoller, StreamStatus
+from doomtp_bot.core.streams import StreamHistory, StreamPoller, StreamStatus
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.service import PolicyService
-from doomtp_bot.storage.db import Databases
+from doomtp_bot.storage.db import Databases, fetch_all
 from tests.fakes import policy_with_channels
 
 CHANNEL_ID, CHANNEL_LOGIN = "100", "doomtp"
@@ -141,6 +141,56 @@ async def test_a_helix_blip_does_not_announce_the_same_stream_twice(h: Harness) 
     h.helix.live = {CHANNEL_ID: LIVE}
     assert await h.poller.poll() == []
     assert [c.live for c in h.seen] == [True, False]
+
+
+# ── the history (ADR-0041) ────────────────────────────────────────────────
+START = 1_789_812_000_000  # LIVE's started_at
+MIN = 60_000
+
+
+async def _streams(dbs: Databases) -> list[tuple[Any, ...]]:
+    rows = await fetch_all(dbs.chatlog, "SELECT * FROM streams ORDER BY channel_id, started_at")
+    return [(r["channel_id"], r["started_at"], r["seen_at"], r["ended_at"]) for r in rows]
+
+
+async def test_a_stream_ends_when_it_was_last_seen_and_reopens_if_it_comes_back(dbs: Databases) -> None:
+    history, both = StreamHistory(dbs.chatlog), [CHANNEL_ID, OTHER_ID]
+    await history.record({CHANNEL_ID: LIVE}, both, START + MIN)
+    await history.record({CHANNEL_ID: LIVE}, both, START + 2 * MIN)
+    assert await _streams(dbs) == [(CHANNEL_ID, START, START + 2 * MIN, None)]
+
+    await history.record({}, both, START + 90 * MIN)  # the first poll after a long downtime
+    assert await _streams(dbs) == [(CHANNEL_ID, START, START + 2 * MIN, START + 2 * MIN)]
+
+    await history.record({CHANNEL_ID: LIVE}, both, START + 91 * MIN)  # a Helix blip: the same stream
+    assert await _streams(dbs) == [(CHANNEL_ID, START, START + 91 * MIN, None)]
+
+
+async def test_a_new_stream_closes_the_one_before_and_a_parted_channel_is_left_alone(dbs: Databases) -> None:
+    history = StreamHistory(dbs.chatlog)
+    await history.record({CHANNEL_ID: LIVE, OTHER_ID: LIVE}, [CHANNEL_ID, OTHER_ID], START + MIN)
+    later = {**LIVE, "started_at": "2026-09-20T10:00:00Z"}
+    next_start = START + 24 * 60 * MIN
+    await history.record({CHANNEL_ID: later}, [CHANNEL_ID], next_start + MIN)
+    assert await _streams(dbs) == [
+        (CHANNEL_ID, START, START + MIN, START + MIN),
+        (CHANNEL_ID, next_start, next_start + MIN, None),
+        (OTHER_ID, START, START + MIN, None),
+    ]
+
+
+async def test_the_poller_records_and_a_log_that_fails_does_not_stop_the_triggers(h: Harness, dbs: Databases) -> None:
+    h.poller.history = StreamHistory(dbs.chatlog)
+    h.helix.live = {CHANNEL_ID: LIVE}
+    await h.poller.poll()
+    assert [row[:2] for row in await _streams(dbs)] == [(CHANNEL_ID, START)]
+
+    async def broken(*_: Any) -> None:
+        raise RuntimeError("no database")
+
+    h.poller.history.record = broken  # type: ignore[method-assign]
+    h.helix.live = {}
+    assert [c.live for c in await h.poller.poll()] == [False]
 
 
 # ── the capability probe ───────────────────────────────────────────────────
