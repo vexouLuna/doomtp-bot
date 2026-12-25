@@ -544,6 +544,136 @@ PYRAMID_FACTS: tuple[str, ...] = (
 )
 
 
+CLOCKS_PACK = "clocks"
+CLOCKS_SUMMARY = "Named timers that count up or down, and can be paused"
+MAX_CLOCKS = 5  # `clockalarm` checks them one by one: the language has no loops
+_CS = "publisher.channel.clocks"
+_C = f"{_CS}[arg.name]"
+_RAN = f"({_C}[from] and $now.unix - {_C}[from] or {_C}[held])"
+_NO_CLOCK = f"{{not ({_C} ?? 0)}} ( fail 3 there is no clock named {{arg.name}} )"
+_ICON = f'{{{_C}[from] and "▶" or "⏸"}}'
+_DELTA = '(arg.sign == "-" and -arg.amount or arg.amount)'
+_CLOCK_NAME = '1 name=name required=yes "which clock"'
+
+
+def _clock_due(i: int) -> str:
+    clock = f"{_CS}:values[{i}]"
+    return (
+        f"{{{clock}[len] and {clock}[from] and {clock}[from] + {clock}[len] <= $now.unix ?? false}}"
+        f" ( clock_ring {{{_CS}:keys[{i}]}} )"
+    )
+
+
+# A clock is a map in the bot's `publisher.channel.clocks`, keyed by its name: `len` is the countdown in
+# seconds (0 counts up), `from` the unix time it started, moved forward by its pauses (0 while paused), and
+# `held` the seconds it had run when paused. Nothing ticks, so a clock keeps time while the bot is down.
+CLOCKS: tuple[Derived, ...] = (
+    Derived(
+        name="clock",
+        summary="Say a clock's time, or which clocks there are",
+        body=(
+            "ifelse {(arg.name ?? 0) != 0} ( clock_show {arg.name} )"
+            f" {{({_CS}:len ?? 0) > 0}} ( echo clocks: {{{_CS}:keys}} )"
+            " ( echo no clocks. Start one with {$channel.prefix}clockstart <name> [length] )"
+        ),
+        declarations=('1 name=name required=no "which clock; none to list them"',),
+    ),
+    Derived(
+        name="clockstart",
+        summary="Start a clock, or start it over (moderators)",
+        # A name that reads as a length is `clockstart 10m` with the name left out.
+        body=(
+            "ifelse {(arg.name:duration ?? -1) >= 0 or arg.name:len > 25}"
+            " ( fail 2 usage: {$channel.prefix}clockstart <name> [length], like {$channel.prefix}clockstart raid 10m )"
+            f" {{({_CS}:len ?? 0) >= {MAX_CLOCKS} and not arg.name in {_CS}}}"
+            f" ( fail 1 there are {MAX_CLOCKS} clocks already. Stop one first: {{{_CS}:keys}} )"
+            " ( result from={$now.unix} held={0} len={(arg.length ?? 0)} -- ▶ {arg.name} started"
+            f" -> {_C} )"
+        ),
+        declarations=(
+            '1 name=name required=yes "what to call it"',
+            '2 name=length type=duration required=no "how long to count down, like 10m; none to count up"',
+        ),
+        role="moderator",
+    ),
+    Derived(
+        name="clockpause",
+        summary="Pause a clock (moderators)",
+        body=(
+            f"ifelse {_NO_CLOCK} {{not {_C}[from]}} ( fail 1 {{arg.name}} is already paused )"
+            f" ( calc $now.unix - {_C}[from] -> {_C}[held] && calc 0 -> {_C}[from] && clock_show {{arg.name}} )"
+        ),
+        declarations=(_CLOCK_NAME,),
+        role="moderator",
+    ),
+    Derived(
+        name="clockresume",
+        summary="Resume a paused clock (moderators)",
+        body=(
+            f"ifelse {_NO_CLOCK} {{{_C}[from]}} ( fail 1 {{arg.name}} is already running )"
+            f" ( calc $now.unix - {_C}[held] -> {_C}[from] && clock_show {{arg.name}} )"
+        ),
+        declarations=(_CLOCK_NAME,),
+        role="moderator",
+    ),
+    Derived(
+        name="clockadjust",
+        summary="Add to or take from the time a clock has run (moderators)",
+        # The sign is its own word because a duration can't be negative (spec §7.4).
+        body=(
+            f'ifelse {{arg.sign != "+" and arg.sign != "-"}}'
+            " ( fail 2 usage: {$channel.prefix}clockadjust <name> <+|-> <time>,"
+            " like {$channel.prefix}clockadjust raid - 2m )"
+            f" {_NO_CLOCK}"
+            f" {{{_RAN} + {_DELTA} < 0}} ( fail 1 {{arg.name}} has only run {{{_RAN}:duration}} )"
+            f" {{{_C}[from]}} ( calc {_C}[from] - {_DELTA} -> {_C}[from] && clock_show {{arg.name}} )"
+            f" ( calc {_C}[held] + {_DELTA} -> {_C}[held] && clock_show {{arg.name}} )"
+        ),
+        declarations=(
+            _CLOCK_NAME,
+            '2 name=sign required=yes "+ if it should have run longer, - if it ran too long"',
+            '3 name=amount type=duration required=yes "how much, like 2m"',
+        ),
+        role="moderator",
+    ),
+    Derived(
+        name="clockstop",
+        summary="Stop a clock and forget it (moderators)",
+        body=f"clock_show {{arg.name}} && var del {_CS}[{{arg.name}}] && echo ⏹ stopped: {{_1}}",
+        declarations=(_CLOCK_NAME,),
+        role="moderator",
+    ),
+    Derived(
+        name="clockalarm",
+        summary="Say when a countdown has ended, for a timer to run (moderators)",
+        body="ifelse " + " ".join(_clock_due(i) for i in range(MAX_CLOCKS)),
+        role="moderator",
+        # Not a pack trigger: a channel's timers fire at most one a minute, so a pack's would hold back
+        # every channel's own (triggers/timers.py, STAGGER_S).
+        note="silent until a channel adds `!timer add 60s clockalarm`",
+    ),
+    Derived(
+        name="clock_show",
+        summary="Say one clock's time",
+        body=(
+            f"ifelse {_NO_CLOCK} ( calc {_RAN} | ifelse {{not {_C}[len]}}"
+            f" ( echo {_ICON} {{arg.name}}: {{_:duration}} )"
+            f" {{_ >= {_C}[len]}} ( echo ⏰ {{arg.name}}: time's up )"
+            f" ( echo {_ICON} {{arg.name}}: {{({_C}[len] - _):duration}} left ) )"
+        ),
+        declarations=(_CLOCK_NAME,),
+        internal=True,
+    ),
+    Derived(
+        name="clock_ring",
+        summary="Say that a countdown has ended, and forget it",
+        body=f"var del {_CS}[{{arg.name}}] && echo ⏰ {{arg.name}}: time's up!",
+        declarations=(_CLOCK_NAME,),
+        internal=True,
+    ),
+)
+
+
 def check_core() -> None:
     """Every `core` body may call only what can never be switched off (ADR-0019). Raises NotASentinel."""
     registry = builtin_registry()
@@ -567,6 +697,7 @@ async def install(conn: Connection, *, owner_user_id: str, owner_login: str, dry
     done = await _install(commands, packs, owner, CORE, CORE_SUMMARY, CORE_COMMANDS, CORE_VERSION, dry_run=dry_run)
     done += await _install(commands, packs, owner, PACK, PACK_SUMMARY, STARTER, None, dry_run=dry_run)
     done += await _install(commands, packs, owner, QUOTES_PACK, QUOTES_SUMMARY, QUOTES, None, dry_run=dry_run)
+    done += await _install(commands, packs, owner, CLOCKS_PACK, CLOCKS_SUMMARY, CLOCKS, None, dry_run=dry_run)
     done += await _install(commands, packs, owner, PYRAMID_PACK, PYRAMID_SUMMARY, PYRAMID, None, dry_run=dry_run)
     done += await _install_triggers(conn, packs, owner_user_id, PYRAMID_PACK, PYRAMID_TRIGGERS, dry_run=dry_run)
     done += await _install_facts(conn, owner_user_id, dry_run=dry_run)
@@ -770,7 +901,7 @@ async def run(args: argparse.Namespace) -> int:
 
     changes = ", ".join(done) if done else "nothing to do"
     print(f"{'would: ' if args.dry_run else ''}{changes} (as @{owner[1]})")
-    for derived in (*STARTER, *PYRAMID):
+    for derived in (*STARTER, *CLOCKS, *PYRAMID):
         if derived.note:
             print(f"  {derived.name}: {derived.note}")
     return 0
