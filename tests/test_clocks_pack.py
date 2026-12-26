@@ -109,6 +109,16 @@ async def test_bad_input_changes_nothing(h: Harness, clock: FakeClock) -> None: 
     assert (await h.say("alice", "!clock") or "").startswith("no clocks")
 
 
+async def test_what_would_break_the_alarm_is_refused(h: Harness, clock: FakeClock) -> None:  # noqa: F811
+    for name in (r"a\"b", r"a\\b"):
+        assert await h.say("mod", f"!clockstart {name}") == "a clock's name can't have \" or \\ in it"
+    huge = "9" * 18
+    assert await h.say("mod", f"!clockstart raid {huge}") == "a clock counts down from at most 100 days"
+    assert await h.say("mod", "!clockstart raid 2400h") == "▶ raid started"
+    assert await h.say("mod", f"!clockadjust raid + {huge}") == "adjust by at most 100 days"
+    assert await h.say("alice", "!clock raid") == "▶ raid: 100d left"
+
+
 async def test_a_channel_has_a_limited_number_of_clocks(h: Harness, clock: FakeClock) -> None:  # noqa: F811
     for i in range(MAX_CLOCKS):
         assert await h.say("mod", f"!clockstart c{i}") == f"▶ c{i} started"
@@ -174,6 +184,27 @@ async def test_the_alarm_rings_once_for_each_countdown(
     assert await tick() == []
     assert await h.say("alice", "!clock") == "clocks: up, paused, later"
     assert await h.say("alice", "!clock paused") == "⏸ paused: 1m left"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["boss-1", '"my raid"', "1st", "it's", "🔥", "a.b", "a]b", "a+b", "_", "chatter.x", r"\{x}", "true"],
+)
+async def test_any_name_can_ring_and_be_stopped(
+    h: Harness,  # noqa: F811
+    clock: FakeClock,
+    tick: Callable[[], Awaitable[list[str]]],
+    name: str,
+) -> None:
+    said = name.strip('"').removeprefix("\\")
+    await h.say("mod", f"!clockstart {name} 1m")
+    await h.say("mod", "!clockstart after 1m")
+    clock.now += 60
+    assert sorted(await tick() + await tick()) == sorted([f"⏰ {said}: time's up!", "⏰ after: time's up!"])
+    assert await tick() == []
+    assert await h.say("mod", f"!clockstart {name}") == f"▶ {said} started"
+    assert await h.say("mod", f"!clockstop {name}") == f"⏹ stopped: ▶ {said}: 0s"
+    assert (await h.say("alice", "!clock") or "").startswith("no clocks")
 
 
 async def test_the_last_clock_a_channel_can_have_rings_too(

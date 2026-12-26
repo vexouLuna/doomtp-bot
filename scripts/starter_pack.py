@@ -547,6 +547,7 @@ PYRAMID_FACTS: tuple[str, ...] = (
 CLOCKS_PACK = "clocks"
 CLOCKS_SUMMARY = "Named timers that count up or down, and can be paused"
 MAX_CLOCKS = 5  # `clockalarm` checks them one by one: the language has no loops
+MAX_CLOCK_DAYS = 100  # a length near 18 digits would overflow in `clockalarm`, which every clock shares
 _CS = "publisher.channel.clocks"
 _C = f"{_CS}[arg.name]"
 _RAN = f"({_C}[from] and $now.unix - {_C}[from] or {_C}[held])"
@@ -554,6 +555,8 @@ _NO_CLOCK = f"{{not ({_C} ?? 0)}} ( fail 3 there is no clock named {{arg.name}} 
 _ICON = f'{{{_C}[from] and "▶" or "⏸"}}'
 _DELTA = '(arg.sign == "-" and -arg.amount or arg.amount)'
 _CLOCK_NAME = '1 name=name required=yes "which clock"'
+# `var` reads its path as text, so the name goes in as a quoted key: bare, `boss-1` doesn't parse.
+_FORGET = f'var del {_CS}[\\"{{arg.name}}\\"]'
 
 
 def _clock_due(i: int) -> str:
@@ -581,10 +584,14 @@ CLOCKS: tuple[Derived, ...] = (
     Derived(
         name="clockstart",
         summary="Start a clock, or start it over (moderators)",
-        # A name that reads as a length is `clockstart 10m` with the name left out.
+        # A name that reads as a length is `clockstart 10m` with the name left out. A `"` or `\` would end
+        # or escape the quoted key in _FORGET, leaving a clock nobody can stop.
         body=(
             "ifelse {(arg.name:duration ?? -1) >= 0 or arg.name:len > 25}"
             " ( fail 2 usage: {$channel.prefix}clockstart <name> [length], like {$channel.prefix}clockstart raid 10m )"
+            r""" {"\"" in arg.name or "\\" in arg.name} ( fail 2 a clock's name can't have \" or \\ in it )"""
+            f" {{(arg.length ?? 0) > {MAX_CLOCK_DAYS * 86400}}}"
+            f" ( fail 2 a clock counts down from at most {MAX_CLOCK_DAYS} days )"
             f" {{({_CS}:len ?? 0) >= {MAX_CLOCKS} and not arg.name in {_CS}}}"
             f" ( fail 1 there are {MAX_CLOCKS} clocks already. Stop one first: {{{_CS}:keys}} )"
             " ( result from={$now.unix} held={0} len={(arg.length ?? 0)} -- ▶ {arg.name} started"
@@ -624,6 +631,7 @@ CLOCKS: tuple[Derived, ...] = (
             f'ifelse {{arg.sign != "+" and arg.sign != "-"}}'
             " ( fail 2 usage: {$channel.prefix}clockadjust <name> <+|-> <time>,"
             " like {$channel.prefix}clockadjust raid - 2m )"
+            f" {{arg.amount > {MAX_CLOCK_DAYS * 86400}}} ( fail 2 adjust by at most {MAX_CLOCK_DAYS} days )"
             f" {_NO_CLOCK}"
             f" {{{_RAN} + {_DELTA} < 0}} ( fail 1 {{arg.name}} has only run {{{_RAN}:duration}} )"
             f" {{{_C}[from]}} ( calc {_C}[from] - {_DELTA} -> {_C}[from] && clock_show {{arg.name}} )"
@@ -639,7 +647,7 @@ CLOCKS: tuple[Derived, ...] = (
     Derived(
         name="clockstop",
         summary="Stop a clock and forget it (moderators)",
-        body=f"clock_show {{arg.name}} && var del {_CS}[{{arg.name}}] && echo ⏹ stopped: {{_1}}",
+        body=f"clock_show {{arg.name}} && {_FORGET} && echo ⏹ stopped: {{_1}}",
         declarations=(_CLOCK_NAME,),
         role="moderator",
     ),
@@ -667,7 +675,7 @@ CLOCKS: tuple[Derived, ...] = (
     Derived(
         name="clock_ring",
         summary="Say that a countdown has ended, and forget it",
-        body=f"var del {_CS}[{{arg.name}}] && echo ⏰ {{arg.name}}: time's up!",
+        body=f"{_FORGET} && echo ⏰ {{arg.name}}: time's up!",
         declarations=(_CLOCK_NAME,),
         internal=True,
     ),
