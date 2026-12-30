@@ -31,7 +31,8 @@ RANGE_ALIGN_MS = 60_000
         summary="Invite the bot to your channel",
         description=(
             "Type {sign}join in the bot's own chat for the connect link. The broadcaster opens it, signs in"
-            " to Twitch as their channel and picks what to grant; the bot then joins. Bot admins can type"
+            " to Twitch as their channel and lets the bot read redemptions, subs and cheers; the bot then joins."
+            " The website also has a link for full access (title, markers, raids). Bot admins can type"
             " {sign}join basic <channel> to join without a grant. The bot leaves a channel that bans it;"
             " a bot admin adds rejoin to bring it back."
         ),
@@ -43,7 +44,7 @@ RANGE_ALIGN_MS = 60_000
         examples=(
             Example(
                 "{sign}join",
-                "to add the bot, the broadcaster opens https://bot.example/auth/connect and signs in to Twitch as their channel",
+                "to add the bot, the broadcaster opens https://bot.example/auth/connect?tier=elevated and signs in to Twitch as their channel",
             ),
             Example("{sign}join basic somechannel", "joined #somechannel", note="bot admins only"),
             Example(

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from doomtp_bot.app.bot import Bot
 from doomtp_bot.channels.capabilities import CapabilityProbe, granted_by, tier_for
 from doomtp_bot.channels.manager import ChannelManager
 from doomtp_bot.core.events import StreamStatusChanged
@@ -15,6 +17,7 @@ from doomtp_bot.core.streams import StreamHistory, StreamPoller, StreamStatus
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.service import PolicyService
 from doomtp_bot.storage.db import Databases, fetch_all
+from doomtp_bot.twitch.auth import BROADCASTER_SCOPES, ELEVATED_SCOPES
 from tests.fakes import policy_with_channels
 
 CHANNEL_ID, CHANNEL_LOGIN = "100", "doomtp"
@@ -196,11 +199,15 @@ async def test_the_poller_records_and_a_log_that_fails_does_not_stop_the_trigger
 # ── the capability probe ───────────────────────────────────────────────────
 def test_tier_follows_the_capabilities() -> None:
     assert tier_for(frozenset({"chat"})) == "basic"
-    assert tier_for(frozenset({"chat", "moderate"})) == "moderator"
-    assert tier_for(frozenset({"chat", "moderate", "redemptions"})) == "full"
+    assert tier_for(frozenset({"chat", "moderate", "followers"})) == "basic"  # a moderator has no tier of its own
+    for read in ("redemptions", "subs", "bits"):
+        assert tier_for(frozenset({"chat", read})) == "elevated"
+        assert tier_for(frozenset({"chat", "moderate", read})) == "elevated"
+    for change in ("broadcast", "raids"):
+        assert tier_for(frozenset({"chat", change})) == "full"
 
 
-async def test_the_probe_finds_and_stores_the_moderator_tier(h: Harness) -> None:
+async def test_the_probe_finds_where_the_bot_is_a_moderator(h: Harness) -> None:
     h.helix.moderator_in = {CHANNEL_ID}
     probe = CapabilityProbe(policy=h.policy, channels=h.channels, prober=h.helix)
 
@@ -209,7 +216,7 @@ async def test_the_probe_finds_and_stores_the_moderator_tier(h: Harness) -> None
     assert found[OTHER_ID] == frozenset({"chat"})
 
     modded = h.policy.channel_settings(CHANNEL_ID)
-    assert modded is not None and modded.tier == "moderator"
+    assert modded is not None and "moderate" in modded.capabilities and modded.tier == "basic"
     assert h.policy.channel_settings(OTHER_ID).tier == "basic"  # type: ignore[union-attr]
 
 
@@ -220,7 +227,7 @@ async def test_the_probe_leaves_what_the_broadcaster_granted_alone(h: Harness) -
     probe = CapabilityProbe(policy=h.policy, channels=h.channels, prober=h.helix)
 
     assert "redemptions" in await probe.probe(CHANNEL_ID)
-    assert h.policy.channel_settings(CHANNEL_ID).tier == "full"  # type: ignore[union-attr]
+    assert h.policy.channel_settings(CHANNEL_ID).tier == "elevated"  # type: ignore[union-attr]
 
 
 async def test_a_broadcaster_grant_adds_to_what_the_probe_found(h: Harness) -> None:
@@ -231,12 +238,39 @@ async def test_a_broadcaster_grant_adds_to_what_the_probe_found(h: Harness) -> N
 
     granted = await probe.grant(CHANNEL_ID, granted_by(["channel:read:redemptions", "bits:read"]))
     assert granted == frozenset({"chat", "moderate", "followers", "redemptions", "bits"})
-    assert h.policy.channel_settings(CHANNEL_ID).tier == "full"  # type: ignore[union-attr]
+    assert h.policy.channel_settings(CHANNEL_ID).tier == "elevated"  # type: ignore[union-attr]
     assert await probe.probe(CHANNEL_ID) == granted  # the hourly probe leaves the grant alone
 
-    kept = await probe.revoke_full(CHANNEL_ID)
+    kept = await probe.revoke_grant(CHANNEL_ID)
     assert kept == frozenset({"chat", "moderate", "followers"})  # being a mod isn't theirs to take back
-    assert h.policy.channel_settings(CHANNEL_ID).tier == "moderator"  # type: ignore[union-attr]
+    assert h.policy.channel_settings(CHANNEL_ID).tier == "basic"  # type: ignore[union-attr]
+
+
+async def test_a_new_grant_replaces_the_one_before(h: Harness) -> None:
+    """Connecting again with less takes the rest back: the stored token no longer covers it."""
+    h.helix.moderator_in = {CHANNEL_ID}
+    probe = CapabilityProbe(policy=h.policy, channels=h.channels, prober=h.helix)
+    await probe.probe(CHANNEL_ID)
+
+    assert "broadcast" in await probe.grant(CHANNEL_ID, granted_by(BROADCASTER_SCOPES))
+    assert h.policy.channel_settings(CHANNEL_ID).tier == "full"  # type: ignore[union-attr]
+    reads = await probe.grant(CHANNEL_ID, granted_by(ELEVATED_SCOPES))
+    assert reads == frozenset({"chat", "moderate", "followers", "redemptions", "subs", "bits"})
+    assert h.policy.channel_settings(CHANNEL_ID).tier == "elevated"  # type: ignore[union-attr]
+
+
+async def test_send_limits_follow_the_moderator_role_not_the_tier(h: Harness) -> None:
+    bot: Any = Bot(SimpleNamespace())  # type: ignore[arg-type]
+    bot.policy, bot.twitch = h.policy, SimpleNamespace(bot_id="999", bot_login="bot")
+    h.helix.moderator_in = {OTHER_ID}
+    probe = CapabilityProbe(policy=h.policy, channels=h.channels, prober=h.helix)
+    await probe.probe_all()
+    await probe.grant(CHANNEL_ID, granted_by(BROADCASTER_SCOPES))
+
+    assert bot.rate_for(CHANNEL_ID) == (20, 30.0)  # full, but not a moderator
+    assert bot.rate_for(OTHER_ID) == (90, 30.0)  # basic, and a moderator
+    bot.twitch.bot_id = CHANNEL_ID
+    assert bot.rate_for(CHANNEL_ID) == (90, 30.0)  # the bot's own channel
 
 
 async def test_joining_a_channel_probes_it(h: Harness) -> None:
@@ -245,7 +279,7 @@ async def test_joining_a_channel_probes_it(h: Harness) -> None:
     h.helix.moderator_in = {"900"}
 
     await h.channels.join("900", "newcomer", Actor(None, "test"))
-    assert h.policy.channel_settings("900").tier == "moderator"  # type: ignore[union-attr]
+    assert "moderate" in h.policy.channel_settings("900").capabilities  # type: ignore[union-attr]
 
 
 async def test_the_probe_says_when_the_bot_becomes_or_stops_being_a_moderator(h: Harness) -> None:

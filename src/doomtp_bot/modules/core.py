@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Sequence
 from typing import Any
 
 from doomtp_bot.ints import ascii_int
@@ -110,8 +111,8 @@ async def calc_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> Res
     return _said(args["value"])
 
 
-def _apply(symbol: str, texts: tuple[str, ...]) -> Any:
-    values = [ops.literal(text) for text in texts]
+def _apply(symbol: str, args: Sequence[Any]) -> Any:
+    values = [ops.literal(arg) if isinstance(arg, str) else arg for arg in args]
     if len(values) == 1:
         return ops.apply_unary(symbol, values[0])
     left, right = values
@@ -123,19 +124,20 @@ def _apply(symbol: str, texts: tuple[str, ...]) -> Any:
 
 
 def _operator(name: str, symbol: str, sample: tuple[str, ...] = ("7", "2")) -> Command:
-    """`add 1 2` is `{1 + 2}` (ADR-0018 D8b). Each argument is read as a number, true/false, or text.
+    """`add 1 2` is `{1 + 2}` (ADR-0018 D8b). Each argument is read as a number, true/false, or text;
+    a lone placeholder keeps its type, so `in x {channel.list}` looks at the items.
 
     Comparisons say true or false and succeed; `check` is what branches on a value.
     """
     params = (
-        (Param("1", "left", required=True), Param("2", "right", required=True))
+        (Param("1", "left", required=True, type="any"), Param("2", "right", required=True, type="any"))
         if len(sample) == 2
-        else (Param("1", "value", required=True),)
+        else (Param("1", "value", required=True, type="any"),)
     )
     example = Example("{sign}" + " ".join((name, *sample)), render(_apply(symbol, sample)))
 
     async def handler(ctx: CommandContext, args: Args, stdin: Result | None) -> Result:
-        return _said(_apply(symbol, args.values))
+        return _said(_apply(symbol, [args[p.name] for p in params]))
 
     handler.__name__ = f"{name}_cmd"
     spec = _spec(

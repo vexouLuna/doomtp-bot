@@ -21,6 +21,7 @@ from doomtp_bot.twitch import mapping
 from doomtp_bot.twitch.auth import (
     BOT_SCOPES,
     BROADCASTER_SCOPES,
+    ELEVATED_SCOPES,
     AuthorizedAccount,
     OAuthError,
     TwitchAuth,
@@ -441,6 +442,21 @@ async def test_the_connect_route_redirects_and_reports_what_was_granted(dbs: Dat
         done = await client.get("/auth/callback", params={"code": "c", "state": state})
         assert done.status_code == 200 and "Channel connected" in done.text
         assert "channel:read:redemptions" in done.text
+
+
+async def test_the_connect_route_asks_for_the_tier_in_the_link(dbs: Databases) -> None:
+    auth = TwitchAuth(client_id="cid", redirect_uri="r", tokens=TokenStore(dbs.bot), http=FakeOAuthHttp([]))
+    app = create_app(HealthRegistry(), auth)
+
+    async def asked(query: str) -> set[str]:
+        location = (await client.get(f"/auth/connect{query}")).headers["location"]
+        return set(parse_qs(urlsplit(location).query)["scope"][0].split(" "))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert await asked("?tier=elevated") == set(ELEVATED_SCOPES)
+        assert not any(scope.startswith("channel:manage") for scope in ELEVATED_SCOPES)
+        assert await asked("") == await asked("?tier=full") == set(BROADCASTER_SCOPES)  # older links mean full
+        assert (await client.get("/auth/connect?tier=mod")).status_code == 422
 
 
 class FakeSubscriptions:

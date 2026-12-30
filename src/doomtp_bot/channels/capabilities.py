@@ -1,8 +1,9 @@
 """What the bot is allowed to do in a channel, and how it finds out (ADR-0007, architecture §10).
 
-A channel gives the bot one of three tiers: `basic` (anybody can add the bot, chat only), `moderator`
-(the broadcaster modded it) and `full` (the broadcaster signed in). Nothing tells the bot which one it
-has, so the probe measures it: it asks for a subscription only a moderator may hold, and reads the
+A channel gives the bot one of three tiers: `basic` (anybody can add the bot, chat only), `elevated`
+(the broadcaster connected it, to read their channel's events) and `full` (it may also change the
+channel). Being a moderator is separate and goes with any of them. Nothing tells the bot whether it is
+one, so the probe measures it: it asks for a subscription only a moderator may hold, and reads the
 answer. Success is the proof — there is no "am I a mod here" endpoint the bot's own token can call
 without a scope the broadcaster would have to grant anyway.
 
@@ -38,7 +39,9 @@ BROADCAST = "broadcast"  # set the title and category, place stream markers (bro
 RAIDS = "raids"  # start a raid (broadcaster's token)
 
 MODERATOR_CAPABILITIES = frozenset({FOLLOWERS, MODERATE})
-FULL_CAPABILITIES = frozenset({REDEMPTIONS, SUBS, BITS, BROADCAST, RAIDS})
+ELEVATED_CAPABILITIES = frozenset({REDEMPTIONS, SUBS, BITS})  # the broadcaster lets the bot read
+FULL_CAPABILITIES = frozenset({BROADCAST, RAIDS})  # and change the channel
+BROADCASTER_CAPABILITIES = ELEVATED_CAPABILITIES | FULL_CAPABILITIES
 # What each broadcaster scope buys, once they have connected their channel (ADR-0007 item 5).
 CAPABILITY_SCOPES = {
     REDEMPTIONS: ("channel:read:redemptions", "channel:manage:redemptions"),
@@ -57,10 +60,11 @@ def granted_by(scopes: tuple[str, ...] | list[str] | set[str]) -> frozenset[str]
 
 
 def tier_for(capabilities: frozenset[str] | set[str]) -> str:
+    """What the broadcaster granted. Being a moderator (`MODERATE`) is no part of it."""
     if FULL_CAPABILITIES & set(capabilities):
         return "full"
-    if MODERATOR_CAPABILITIES & set(capabilities):
-        return "moderator"
+    if ELEVATED_CAPABILITIES & set(capabilities):
+        return "elevated"
     return "basic"
 
 
@@ -121,23 +125,24 @@ class CapabilityProbe:
         settings = self.policy.channel_settings(channel_id)
         if settings is not None:
             # The broadcaster's own grants are not something this probe can take away (ADR-0007 item 5).
-            capabilities |= set(settings.capabilities) & FULL_CAPABILITIES
+            capabilities |= set(settings.capabilities) & BROADCASTER_CAPABILITIES
         await self._store(channel_id, frozenset(capabilities))
         return frozenset(capabilities)
 
     async def grant(self, channel_id: str, capabilities: frozenset[str]) -> frozenset[str]:
-        """Add what a broadcaster just granted, keeping whatever the probe already found."""
+        """Store what a broadcaster just granted, keeping what the probe found. It replaces an earlier
+        grant: the new token does, so what it leaves out no longer works."""
         settings = self.policy.channel_settings(channel_id)
-        held = set(settings.capabilities) if settings is not None else {CHAT}
+        held = set(settings.capabilities) - BROADCASTER_CAPABILITIES if settings is not None else set()
         merged = frozenset(held | set(capabilities) | {CHAT})
         await self._store(channel_id, merged)
         return merged
 
-    async def revoke_full(self, channel_id: str) -> frozenset[str]:
+    async def revoke_grant(self, channel_id: str) -> frozenset[str]:
         """Drop the broadcaster-granted capabilities — when they disconnect, or Twitch stops accepting
         their token. What the bot earned by being a moderator is untouched."""
         settings = self.policy.channel_settings(channel_id)
-        kept = frozenset(set(settings.capabilities) - FULL_CAPABILITIES) if settings else frozenset({CHAT})
+        kept = frozenset(set(settings.capabilities) - BROADCASTER_CAPABILITIES) if settings else frozenset({CHAT})
         await self._store(channel_id, kept)
         return kept
 

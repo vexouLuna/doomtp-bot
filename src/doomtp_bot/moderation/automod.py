@@ -6,7 +6,7 @@ the channel asked for that.
 
 Three things keep it from surprising anyone:
   * it is off until a moderator turns it on, per channel;
-  * it needs the moderator tier — without `moderate` the bot cannot delete anything anyway (ADR-0007);
+  * it needs the bot to be a moderator — without `moderate` the bot cannot delete anything anyway (ADR-0007);
   * only `block` entries count. `mask`, `replace` and `tag` rewrite what the *bot* says; they are not a
     judgement about the chatter, so they never cost anyone a message.
 
