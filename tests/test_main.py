@@ -165,7 +165,7 @@ async def test_with_twitch_configured_the_sign_ins_and_the_connect_link_are_wire
     services = app.state.runtime.services
     assert isinstance(app.state.twitch, TwitchService) and services.twitch is app.state.twitch
     assert services.login_for == app.state.twitch.login_for and isinstance(services.schedule, NextStreams)
-    assert services.connect_url == "https://bot.example/auth/connect"
+    assert services.connect_url == "https://bot.example/auth/connect?tier=elevated"
     assert isinstance(app.state.twitch_auth, TwitchAuth) and app.state.twitch_auth.expected_bot_id == "999"
     assert isinstance(app.state.twitch_signin, TwitchSignIn)
 

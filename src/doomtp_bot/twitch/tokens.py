@@ -12,7 +12,7 @@ BOT_IDENTITY = "bot"
 
 
 def broadcaster_identity(user_id: str) -> str:
-    """A broadcaster's own token, stored per channel (ADR-0007, full tier)."""
+    """A broadcaster's own token, stored per channel (ADR-0007, elevated and full tiers)."""
     return f"broadcaster:{user_id}"
 
 

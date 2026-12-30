@@ -2,7 +2,8 @@
 
   * **the bot account**, once: `/auth/login` → Twitch → `/auth/callback` → token in the `bot` schema → client starts.
   * **a broadcaster**, per channel: `/auth/connect` → Twitch → the same `/auth/callback` → the token is
-    stored as `broadcaster:<user_id>`, which is what buys the full tier (redemptions, cheers, the badge).
+    stored as `broadcaster:<user_id>`, which is what buys the elevated tier (redemptions, subs, cheers)
+    or the full one (also the title, markers and raids).
 
 Both come back to one callback, because Twitch checks the redirect URI against the one registered for the
 client. Which flow a callback belongs to is carried by its `state`, alongside the anti-forgery check the
@@ -26,13 +27,17 @@ AUTHORIZE_URL = "https://id.twitch.tv/oauth2/authorize"
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 VALIDATE_URL = "https://id.twitch.tv/oauth2/validate"
 
-# What a broadcaster grants for their own channel (ADR-0007, full tier). None of it is required:
-# whatever is granted becomes a capability, and the rest stays unavailable with a visible reason.
-BROADCASTER_SCOPES: tuple[str, ...] = (
+# What a broadcaster grants for their own channel (ADR-0007): the elevated tier only reads, the full tier
+# may also change the channel. None of it is required: whatever is granted becomes a capability, and the
+# rest stays unavailable with a visible reason.
+ELEVATED_SCOPES: tuple[str, ...] = (
     "channel:bot",
     "channel:read:redemptions",
     "channel:read:subscriptions",
     "bits:read",
+)
+BROADCASTER_SCOPES: tuple[str, ...] = (
+    *ELEVATED_SCOPES,
     "channel:manage:broadcast",
     "channel:manage:raids",
 )
@@ -138,9 +143,9 @@ class TwitchAuth:
         per user, so the bot's channel can't have a broadcaster token of its own next to the bot's."""
         return self._authorize_url(BOT_SCOPES + BROADCASTER_SCOPES, "bot")
 
-    def connect_url(self) -> str:
-        """Where a broadcaster grants their own channel's events (ADR-0007, full tier)."""
-        return self._authorize_url(BROADCASTER_SCOPES, "broadcaster")
+    def connect_url(self, scopes: tuple[str, ...] = BROADCASTER_SCOPES) -> str:
+        """Where a broadcaster grants their own channel (ADR-0007): the full tier, or `ELEVATED_SCOPES`."""
+        return self._authorize_url(scopes, "broadcaster")
 
     def _authorize_url(self, scopes: tuple[str, ...], flow: str) -> str:
         now = self.clock()

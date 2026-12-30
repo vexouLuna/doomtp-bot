@@ -100,7 +100,7 @@ class ChatCleared:
 
 @dataclass(frozen=True, slots=True)
 class ModerationAction:
-    """Moderator/full tier enrichment from channel.moderate."""
+    """Enrichment where the bot is a moderator, from channel.moderate."""
 
     channel_id: str
     action: str
