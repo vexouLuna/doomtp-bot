@@ -726,7 +726,7 @@ These are also in `core`, with the same rules as the sentinels.
 | `neg`, `not` | `value` | `-value`, `not value` |
 | `and`, `or` | `left right` | as the operators (§7.8) |
 
-The operator commands read each argument like a literal: a number, `true`/`false`, or else the text itself. So `!lt 2 10` is `true`, where comparing the text would say `false`. They fail with the same errors as the operators.
+The operator commands read each argument like a literal: a number, `true`/`false`, or else the text itself. So `!lt 2 10` is `true`, where comparing the text would say `false`. An argument that is one placeholder keeps its type (§7.4 `any`), so `!in Hair {channel.styles}` looks for the item `Hair` in a list, not for a piece of its text. They fail with the same errors as the operators.
 
 ### 8.2 `ifelse`
 

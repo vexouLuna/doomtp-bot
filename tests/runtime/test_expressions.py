@@ -117,6 +117,28 @@ async def test_operators_are_commands(text: str, expected: str) -> None:
     assert await said(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('!in "," {channel.styles}', "false"),  # not a search in the list's text, "Hair Down, Wolfcut"
+        ('!in "Hair" {channel.styles}', "false"),
+        ('!in "Hair Down" {channel.styles}', "true"),
+        ("!in 7 {channel.styles}", "true"),
+        ("!in b {channel.counts}", "true"),
+        ("!in 1 {channel.counts}", "false"),  # a map's keys, not its text
+        ("!eq {channel.styles} {channel.styles}", "true"),
+        ("!add {channel.styles} {channel.styles}", "Hair Down, Wolfcut, 7, Hair Down, Wolfcut, 7"),
+        ("!not {channel.empty}", "true"),
+    ],
+)
+async def test_operator_commands_keep_a_placeholders_type(text: str, expected: str) -> None:
+    store = InMemoryVariableStore()
+    store.data[VarKey("channel", "c1", name="styles")] = ["Hair Down", "Wolfcut", 7]
+    store.data[VarKey("channel", "c1", name="counts")] = {"b": 1}
+    store.data[VarKey("channel", "c1", name="empty")] = []
+    assert await said(text, store) == expected
+
+
 # ── ifelse ─────────────────────────────────────────────────────────────────
 async def test_ifelse_runs_only_the_chosen_branch() -> None:
     store = InMemoryVariableStore()
