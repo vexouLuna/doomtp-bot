@@ -194,6 +194,13 @@ and `!pyramid settings` the rest. Moderators also have `minpeak <n>`, `exempt <o
 `sharedfacts <on|off>`, `addfact <fact>`, `delfact <number>` and `congrats <message|off|reset>`. Escape the
 braces in a congratulations message so they fill in later: `!pyramid congrats GG \{event.user.display\}!`.
 
+The `clocks` pack is named timers, up to 5 a channel. Anyone can read one with `!clock <name>`, or list them
+with `!clock`. Moderators have `!clockstart <name> [length]` (with a length it counts down, without one it
+counts up), `!clockpause`, `!clockresume` and `!clockstop <name>`, and `!clockadjust <name> - 2m` for a pause
+that came late: it takes two minutes off the time run, so a countdown has two more left. `+` does the
+opposite. To have the bot say when a countdown ends, a channel adds `!timer add 60s clockalarm` once; it
+checks every minute, so the message can come a minute or so late. `!module disable clocks` turns the set off.
+
 ## Deploying an update
 
 The chat log records when the bot was listening, and fills what it missed from logs.ivr.fi when it
