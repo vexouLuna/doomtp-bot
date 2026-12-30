@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import psycopg
@@ -331,3 +332,30 @@ def test_deleted_names_are_reusable_and_the_downgrade_still_applies(empty_databa
     with psycopg.connect(empty_database) as conn:
         names = conn.execute("SELECT id, name FROM bot.custom_commands ORDER BY id").fetchall()
     assert names == [("cc_new", "foo"), ("cc_old", "foo~cc_old")]
+
+
+def test_a_channels_tier_becomes_what_its_broadcaster_granted(empty_database: str) -> None:
+    """0025: `moderator` is no tier any more, and a grant that only reads is `elevated` (ADR-0007)."""
+    command.upgrade(schema.config("bot", empty_database), "0024")
+    before = {
+        "a": ("basic", ["chat"]),
+        "b": ("moderator", ["chat", "followers", "moderate"]),
+        "c": ("full", ["bits", "chat", "moderate"]),
+        "d": ("full", ["broadcast", "chat", "subs"]),
+    }
+    with psycopg.connect(empty_database) as conn:
+        for channel, (tier, capabilities) in before.items():
+            conn.execute(
+                "INSERT INTO bot.channels (channel_id, login, tier, capabilities, added_at, updated_at)"
+                " VALUES (%s, %s, %s, %s, 0, 0)",
+                (channel, channel, tier, json.dumps(capabilities)),
+            )
+
+    def tiers() -> list[str]:
+        with psycopg.connect(empty_database) as conn:
+            return [tier for (tier,) in conn.execute("SELECT tier FROM bot.channels ORDER BY channel_id")]
+
+    command.upgrade(schema.config("bot", empty_database), "0025")
+    assert tiers() == ["basic", "basic", "elevated", "full"]
+    schema.downgrade(empty_database, {"bot": "0024"})
+    assert tiers() == [tier for tier, _ in before.values()]
