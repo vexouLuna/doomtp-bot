@@ -71,7 +71,7 @@ CHAT_SUBSCRIPTIONS: tuple[type[Any], ...] = (
     eventsub.ChatClearSubscription,
     eventsub.ChatClearUserMessagesSubscription,
 )
-# Full tier only: these run on the *broadcaster's* token, so they exist only where one was granted
+# Elevated and full tiers only: these run on the *broadcaster's* token, so they exist only where one was granted
 # (ADR-0007 item 5). Each is keyed by the capability its scope buys.
 BROADCASTER_SUBSCRIPTIONS: tuple[tuple[str, type[Any]], ...] = (
     ("redemptions", eventsub.ChannelPointsRedeemAddSubscription),
@@ -447,7 +447,7 @@ class TwitchService:
         return True
 
     async def subscribe_broadcaster(self, channel_id: str, capabilities: set[str]) -> BroadcasterEvents:
-        """Subscribe to the full-tier events this channel granted, and say what came of it."""
+        """Subscribe to the events this channel's broadcaster granted, and say what came of it."""
         wanted = [sub for capability, sub in BROADCASTER_SUBSCRIPTIONS if capability in capabilities]
         if self.client is None:
             return BroadcasterEvents(tuple(sub.type for sub in wanted))
@@ -505,7 +505,7 @@ class TwitchService:
         return SendResult(sent.id)
 
     async def delete_message(self, channel_id: str, message_id: str) -> bool:
-        """Delete one message as the bot. Needs the moderator tier (architecture §9.3)."""
+        """Delete one message as the bot. Needs the bot to be a moderator (architecture §9.3)."""
         if self.client is None or self.bot_id is None:
             return False
         try:

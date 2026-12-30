@@ -104,7 +104,7 @@ EVENTS: dict[str, EventDoc] = {
             FieldDoc("status", "str", "unfulfilled, fulfilled or canceled", "unfulfilled"),
         ),
         "the viewer",
-        needs="the broadcaster connects the bot (full tier)",
+        needs="the broadcaster connects the bot (elevated or full tier)",
         match="reward_id",
     ),
     "raid": EventDoc(
@@ -151,7 +151,7 @@ EVENTS: dict[str, EventDoc] = {
             FieldDoc("anonymous", "bool", "cheered anonymously", "false"),
         ),
         "the cheerer",
-        needs="the broadcaster connects the bot (full tier)",
+        needs="the broadcaster connects the bot (elevated or full tier)",
         match="min_bits",
     ),
     "follow": EventDoc(

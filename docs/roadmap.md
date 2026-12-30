@@ -19,7 +19,7 @@ as `ARCH-N`, and close the same way: build it, or change the architecture so it 
 | [0004](adr/0004-modular-monolith.md) | One async process, one container | 4/4 | Complete |
 | [0005](adr/0005-command-pipeline-runtime.md) | Parse → resolve → preflight → execute | 6/6 | Complete |
 | [0006](adr/0006-permissions-cooldowns-toggles.md) | Ranked roles, two cooldowns, layered toggles | 5/5 | Complete |
-| [0007](adr/0007-channel-access-tiers.md) | Basic, moderator and full channel tiers | 5/5 | Complete |
+| [0007](adr/0007-channel-access-tiers.md) | Basic, elevated and full channel tiers | 5/5 | Complete |
 | [0008](adr/0008-history-backfill-recent-messages.md) | Fill log gaps from logs.ivr.fi | 5/6 | One blocked |
 | [0009](adr/0009-user-custom-commands-sharing.md) | User-owned commands: link, publish, version | 6/6 | Complete |
 | [0010](adr/0010-variables-scopes.md) | Seven namespaces, exact-name write grants | 4/4 | Complete |

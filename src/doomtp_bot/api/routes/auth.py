@@ -1,8 +1,9 @@
 """`/auth/*`: the bot's one-time authorization, and a broadcaster connecting their channel.
 
 `/auth/login` is for whoever runs the bot (architecture §3.1, LAN-only). `/auth/connect` is the link a
-broadcaster follows to give the bot their channel's events — the full tier of ADR-0007. Both return to
-`/auth/callback`, which tells them apart by the `state` Twitch hands back.
+broadcaster follows to give the bot their channel's events — the full tier of ADR-0007, or the
+read-only one with `?tier=elevated`. Both links return to `/auth/callback`, which tells them apart by the
+`state` Twitch hands back.
 
 `/auth/admin/login` signs a person in to the web admin (ADR-0017) and returns to `/auth/admin/callback`,
 which sets the session cookie and sends them back to the site. It never shows a page of its own: a
@@ -12,6 +13,7 @@ failure goes back to the site's login page as `?error=<reason>`.
 from __future__ import annotations
 
 import html
+from typing import Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query, Request
@@ -19,7 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from doomtp_bot.api.routes.session import secure_cookies, set_session_cookie
 from doomtp_bot.api.sessions import SESSION_COOKIE, AdminAuth
-from doomtp_bot.twitch.auth import STATE_TTL_S, OAuthError, TwitchAuth
+from doomtp_bot.twitch.auth import BROADCASTER_SCOPES, ELEVATED_SCOPES, STATE_TTL_S, OAuthError, TwitchAuth
 from doomtp_bot.twitch.signin import SignInError, TwitchSignIn, safe_next
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -49,14 +51,16 @@ async def login(request: Request) -> Response:
     return RedirectResponse(auth.login_url(), status_code=302)
 
 
-# ADR-0007, the full tier
+# ADR-0007, the elevated and full tiers
 @router.get("/connect")
-async def connect(request: Request) -> Response:
-    """The link a broadcaster follows to grant their own channel, with its events."""
+async def connect(request: Request, tier: Literal["elevated", "full"] = "full") -> Response:
+    """The link a broadcaster follows to grant their own channel: `elevated` asks only to read its events."""
     auth = _auth(request)
     if auth is None:
         return _page("Twitch is not configured", "Set TWITCH_CLIENT_ID and the client secret, then restart.", 503)
-    return RedirectResponse(auth.connect_url(), status_code=302)
+    return RedirectResponse(
+        auth.connect_url(ELEVATED_SCOPES if tier == "elevated" else BROADCASTER_SCOPES), status_code=302
+    )
 
 
 @router.get("/callback")

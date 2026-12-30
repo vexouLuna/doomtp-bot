@@ -1,4 +1,4 @@
-# ADR-0007: Channel access tiers — basic (no broadcaster action), moderator, full
+# ADR-0007: Channel access tiers — basic (no broadcaster action), elevated, full
 
 **Status:** Accepted (implemented; see Action Items) — 2026-09-17
 **Date:** 2026-09-16
@@ -26,7 +26,7 @@ The bot should be usable in channels where the broadcaster hasn't authorized it 
 
 ## Decision
 
-Onboarding has three tiers, detected automatically and stored as capabilities per channel.
+Onboarding has three tiers, detected automatically and stored as capabilities per channel. *(Amended 2026-12-30: the tiers are now basic, elevated and full, and moderator is separate. See below.)*
 
 | Tier | Requirements | Subscriptions / capabilities |
 |------|--------------|------------------------------|
@@ -52,6 +52,25 @@ Onboarding has three tiers, detected automatically and stored as capabilities pe
 ## Amendment (2026-09-29): `!join` links the connect page
 
 `!join` used to join the broadcaster's channel at the basic tier straight away, and most broadcasters never came back to `/auth/connect`, so their channels stayed without redemptions, cheers or the bot badge. `!join` now answers with the `/auth/connect` link instead (`PUBLIC_BASE_URL` + `/auth/connect`), and the callback joins the channel, as it already did. The link takes no channel, because the channel is whoever signs in with it; `!join` followed by anything but `basic` gives the same link and says so. Joining without the broadcaster's grant is kept for bot owners and admins, as `!join basic <channel>` (with `rejoin` after a ban). The basic tier itself is unchanged: F18 is still met, through an admin.
+
+## Amendment (2026-12-30): an elevated tier, and moderator apart from the tiers
+
+Connecting a channel was all or nothing: `/auth/connect` asks to change the stream's title and start raids even of a broadcaster who only wants redemptions to work. And `moderator` was a tier between basic and full, although modding the bot and connecting it are separate steps: a full channel didn't say whether the bot was a moderator there.
+
+The tier now says only what the broadcaster granted:
+
+| Tier | Requirements | Adds |
+|------|--------------|------|
+| **basic** | No broadcaster grant | As above |
+| **elevated** | A grant that only reads: `channel:bot`, `channel:read:redemptions`, `channel:read:subscriptions`, `bits:read` | Redemptions, sub and cheer events |
+| **full** | A grant that also changes the channel: `channel:manage:broadcast`, `channel:manage:raids` | `!settitle`, `!setgame`, `!marker`, `!raid` |
+
+- **Moderator goes with any tier.** It is the `moderate` capability, which the probe measures as before and the public API already gives as `can_moderate`. What it adds is unchanged.
+- **`/auth/connect?tier=elevated`** asks for the reading scopes only. `/auth/connect` alone still means full, so `!join` and older links work as they did. A partial grant counts for what it holds: any changing scope makes the channel full, else any reading one makes it elevated.
+- **A new grant replaces the one before it.** They used to add up, so a channel that connected again with less kept commands its new token could not run.
+- **Send limits follow the moderator role.** A full channel got the moderator limits even where the bot wasn't one.
+- **Existing channels** are moved by bot migration 0025: moderator becomes basic, and a full channel whose grant only reads becomes elevated. No feature is lost.
+- **The chat bot badge** is not part of a tier: it needs messages sent with an app token, and the bot sends with its own user token.
 
 ## Options Considered
 

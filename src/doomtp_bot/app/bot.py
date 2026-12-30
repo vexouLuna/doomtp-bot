@@ -523,14 +523,14 @@ class Bot:
 
     # ── what the outbox asks per channel ───────────────────────────────────
     def rate_for(self, channel_id: str) -> tuple[int, float]:
-        """Moderator send limits when the channel tier or the bot's role there allows them."""
+        """Moderator send limits where the bot is a moderator, whatever the channel's tier."""
         settings = self.policy.channel_settings(channel_id)
-        elevated = settings is not None and settings.tier in ("moderator", "full")
+        modded = settings is not None and MODERATE in settings.capabilities
         twitch = self.twitch
-        if not elevated and twitch is not None and twitch.bot_id is not None:
+        if not modded and twitch is not None and twitch.bot_id is not None:
             chatter = self.policy.build_chatter(channel_id, twitch.bot_id, twitch.bot_login or "")
-            elevated = chatter.rank >= MODERATOR_RANK
-        return (90, 30.0) if elevated else (20, 30.0)
+            modded = chatter.rank >= MODERATOR_RANK
+        return (90, 30.0) if modded else (20, 30.0)
 
     def links_allowed_for(self, channel_id: str) -> bool:
         """Links stay clickable where the bot is a moderator or VIP, or in its own channel (ADR-0019)."""
@@ -593,7 +593,7 @@ class Bot:
                     self.bot_badges.load(await latest_badges(self.dbs.chatlog, twitch.bot_id))  # VIP status (ADR-0019)
                     await self.channels.subscribe_all()
                     await self.probe.probe_all()  # tier per channel, before anything checks a capability
-                    await self.restore_broadcasters()  # full-tier events, where a broadcaster connected
+                    await self.restore_broadcasters()  # their events, where a broadcaster connected
                     await self.bot_events.online(  # `bot_online` (ADR-0034)
                         self.last_run, down_since_ms=self.down_since, cause=self.restart_cause
                     )
@@ -694,7 +694,7 @@ class Bot:
         if self.twitch is None:
             return
         await self.twitch.tokens.forget(broadcaster_identity(channel_id))
-        kept = await self.probe.revoke_full(channel_id)
+        kept = await self.probe.revoke_grant(channel_id)
         log.warning("twitch.broadcaster_grant_gone", channel=login, why=why, has=sorted(kept))
 
     async def on_broadcaster_authorized(self, account: AuthorizedAccount) -> None:
