@@ -599,8 +599,8 @@ A **race window** remains: a mod can act after the message has already been sent
 | Tier | How the channel gets it | What works |
 |------|-------------------------|------------|
 | **basic** | A bot owner or admin runs `!join basic <channel>`. **No broadcaster OAuth.** | Chat, deletes, clears and chat notifications (subs, resubs, gifts, raids, announcements), reading and sending chat, commands, the log, variables and custom commands. Stream online/offline comes from Helix polling (see ADR-0007). |
-| **elevated** | The broadcaster completes OAuth at `/auth/connect?tier=elevated`; completing it joins the channel | Everything in basic, plus channel point redemptions and subscription and cheer event details. The bot can read these but change nothing. |
-| **full** | The broadcaster completes OAuth at `/auth/connect`, the link `!join` answers with in the bot's own channel; completing it joins the channel | Everything in elevated, plus what changes the channel: `!settitle`, `!setgame`, `!marker` and `!raid` |
+| **elevated** | The broadcaster completes OAuth at `/auth/connect?tier=elevated`, the link `!join` answers with in the bot's own channel; completing it joins the channel | Everything in basic, plus channel point redemptions and subscription and cheer event details. The bot can read these but change nothing. |
+| **full** | The broadcaster completes OAuth at `/auth/connect`; completing it joins the channel | Everything in elevated, plus what changes the channel: `!settitle`, `!setgame`, `!marker` and `!raid` |
 | *any tier* **+ moderator** | The broadcaster mods the bot | Timeouts, bans and deletes by the bot, higher send limits, follows, `channel.moderate` details (who, why), the `automod` module and the `moderation` module (`!timeout`, `!ban`, `!unban`, `!warn`, `!shoutout`, `!announce`, `!mecho`, `!chatmode`, `!clear`, `!shield`, `!delete`, `!pin`, `!unpin`) |
 
 - **The tier is what the broadcaster granted, and being a moderator is separate** (`moderate` in `channels.capabilities`, `can_moderate` in the public API). Send limits follow the moderator role, not the tier.

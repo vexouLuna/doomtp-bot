@@ -390,7 +390,7 @@ class Bot:
                 expected_bot_id=settings.twitch_bot_id,
             )
             # `!join` links here: connecting is how a broadcaster adds the bot (ADR-0007).
-            self.services.connect_url = settings.public_base_url.rstrip("/") + "/auth/connect"
+            self.services.connect_url = settings.public_base_url.rstrip("/") + "/auth/connect?tier=elevated"
         # People signing in to the web admin (ADR-0017). Needs only the app's credentials, not the bot's token;
         # or, with SIGNIN_PROVIDER=vex, this bot's client registration in vex-auth (ADR-0023).
         self.signin = None

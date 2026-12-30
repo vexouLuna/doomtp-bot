@@ -66,7 +66,8 @@ The tier now says only what the broadcaster granted:
 | **full** | A grant that also changes the channel: `channel:manage:broadcast`, `channel:manage:raids` | `!settitle`, `!setgame`, `!marker`, `!raid` |
 
 - **Moderator goes with any tier.** It is the `moderate` capability, which the probe measures as before and the public API already gives as `can_moderate`. What it adds is unchanged.
-- **`/auth/connect?tier=elevated`** asks for the reading scopes only. `/auth/connect` alone still means full, so `!join` and older links work as they did. A partial grant counts for what it holds: any changing scope makes the channel full, else any reading one makes it elevated.
+- **`/auth/connect?tier=elevated`** asks for the reading scopes only. `/auth/connect` alone still means full, so older links work as they did. A partial grant counts for what it holds: any changing scope makes the channel full, else any reading one makes it elevated.
+- **Elevated is the default.** `!join` answers with that link, and the site's main "add" button uses it, with full as the second choice: a broadcaster gives the bot the right to change their channel only on purpose.
 - **A new grant replaces the one before it.** They used to add up, so a channel that connected again with less kept commands its new token could not run.
 - **Send limits follow the moderator role.** A full channel got the moderator limits even where the bot wasn't one.
 - **Existing channels** are moved by bot migration 0025: moderator becomes basic, and a full channel whose grant only reads becomes elevated. No feature is lost.

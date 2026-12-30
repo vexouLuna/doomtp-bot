@@ -41,7 +41,7 @@ from tests.runtime.helpers import ping
 from tests.test_history import FakeProvider
 
 BOT_ID, BOT_LOGIN = "999", "doomtp_bot"
-CONNECT_URL = "https://bot.example/auth/connect"
+CONNECT_URL = "https://bot.example/auth/connect?tier=elevated"
 CHANNEL_ID, CHANNEL_LOGIN = "100", "doomtp"
 USERS = {"alice": "400", "bob": "401", "doomtp": CHANNEL_ID, "other": "500", "owner": "1"}
 
