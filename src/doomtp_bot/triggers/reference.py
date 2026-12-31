@@ -393,6 +393,7 @@ def markdown() -> str:
     out += [f"| `{{{root}.*}}` | {doc.about} | {doc.available} |" for root, doc in ROOTS.items()]
     out += [
         "| `{$item}` | the item a `foreach` is on; a map's is `{key, value}` | inside `foreach ( … )` |",
+        "| `{$itemnumber}` | which item that is, from 1 (int) | inside `foreach ( … )` |",
         "| `{event.*}` | the trigger's payload, per type (§4.2) | custom commands and triggers |",
         "| `{match.*}` | a listener regex's captures: `0` (whole match), `1..N`, named groups | listeners |",
         "",

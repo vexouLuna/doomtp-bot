@@ -35,8 +35,8 @@ def is_reserved_var_name(namespace: str, name: str) -> bool:
 
 
 # Roots available per context (spec §7.2). `_N` stands for every numbered result; variables are checked
-# by the rules for their namespace instead, and `$item` only by being inside a `foreach`.
-_ALL = frozenset({"_", "_N", "$item", "$chatter", "$channel", "$bot", "$now", "run"})
+# by the rules for their namespace instead, and `$item` and `$itemnumber` only by being inside a `foreach`.
+_ALL = frozenset({"_", "_N", "$item", "$itemnumber", "$chatter", "$channel", "$bot", "$now", "run"})
 CONTEXT_ROOTS: dict[Context, frozenset[str]] = {
     Context.LINE: _ALL,
     Context.BODY: _ALL | {"arg", "args", "$publisher", "cmd", "event"},

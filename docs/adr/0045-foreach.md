@@ -15,6 +15,7 @@ owner asked for that: for each item in a list or map, do something (2026-12-31).
   preflight checks its commands, permissions and variable writes once, before anything runs.
 - **The item is `{$item}`.** `_` changes after the body's first command, so the item needs its own name. It has a
   `$` because `[item]` already means the key `item`, and `channel.count[item]` would have silently counted that.
+- **`{$itemnumber}`** (added the same day) counts the items from 1, for a numbered list.
 - **Every turn counts toward the run's command limit,** 32 unless a bot admin changed it (ADR-0043). A list that is
   too long is refused before its first item acts, so a
   loop never stops halfway for that reason, unless a loop inside it is what goes over: that is known only when
