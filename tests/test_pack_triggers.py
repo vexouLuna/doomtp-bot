@@ -239,7 +239,7 @@ async def test_a_pack_trigger_is_held_to_the_pack_rules(h: Harness) -> None:
     for line, why in (
         ("!cc pack trigger add bells fast timer 5m ding", "every 15m"),
         ('!cc pack trigger add bells often cron "*/10 * * * *" ding', "every 15 minutes"),
-        ("!cc pack trigger add bells other event raid loose", "loose is neither"),
+        ("!cc pack trigger add bells other event raid loose", "loose is none of them"),
         ("!cc pack trigger add bells inside event raid quiet", "quiet is internal"),
         ("!cc pack trigger add bells mine event raid @ding", "can't call @ding"),
         ("!cc pack trigger add bells Bad-Key event raid ding", "a trigger's key"),

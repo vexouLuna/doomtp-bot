@@ -110,6 +110,7 @@ class TriggerRunner:
             context=context,
             trigger_type=trigger.type,
             trigger_id=str(trigger.id),
+            pack_id=trigger.pack_id,
             message_id=message_id,
             run_as_rank=trigger.run_as_rank,
             event={"type": trigger.type, **(event or {})},

@@ -550,26 +550,42 @@ MAX_CLOCKS = 5  # `clockalarm` checks them one by one: the language has no loops
 MAX_CLOCK_DAYS = 100  # a length near 18 digits would overflow in `clockalarm`, which every clock shares
 _CS = "publisher.channel.clocks"
 _C = f"{_CS}[arg.name]"
-_RAN = f"({_C}[from] and $now.unix - {_C}[from] or {_C}[held])"
+_NOW = "$now.unix_ms / 1000"
+_RAN = f"({_C}[from] and {_NOW} - {_C}[from] or {_C}[held])"
 _NO_CLOCK = f"{{not ({_C} ?? 0)}} ( fail 3 there is no clock named {{arg.name}} )"
 _ICON = f'{{{_C}[from] and "▶" or "⏸"}}'
+_PAUSED = '((arg.length ?? "-") == "paused" or (arg.paused ?? "-") == "paused")'
+# `10m` or a number of seconds; missing for anything else. `:duration` turns a number into text (ADR-0037),
+# so a number is read first and that text is refused by the last `:int`.
+_LENGTH = "(arg.length:int ?? arg.length:duration):int"
 _DELTA = '(arg.sign == "-" and -arg.amount or arg.amount)'
 _CLOCK_NAME = '1 name=name required=yes "which clock"'
 # `var` reads its path as text, so the name goes in as a quoted key: bare, `boss-1` doesn't parse.
 _FORGET = f'var del {_CS}[\\"{{arg.name}}\\"]'
 
 
+def _shown(seconds: str, milliseconds: str) -> str:
+    """The fields a clock's time is returned as."""
+    return (
+        f"name={{arg.name}} seconds={{({seconds}):int}} milliseconds={{({milliseconds}):int}}"
+        f" running={{{_C}[from] > 0}} length={{{_C}[len]}}"
+    )
+
+
 def _clock_due(i: int) -> str:
     clock = f"{_CS}:values[{i}]"
     return (
-        f"{{{clock}[len] and {clock}[from] and {clock}[from] + {clock}[len] <= $now.unix ?? false}}"
+        f"{{{clock}[len] and {clock}[from] and {clock}[from] + {clock}[len] <= {_NOW} ?? false}}"
         f" ( clock_ring {{{_CS}:keys[{i}]}} )"
     )
 
 
 # A clock is a map in the bot's `publisher.channel.clocks`, keyed by its name: `len` is the countdown in
-# seconds (0 counts up), `from` the unix time it started, moved forward by its pauses (0 while paused), and
+# seconds (0 counts up), `from` the unix time it started, with its milliseconds as a fraction, moved forward by its pauses (0 while paused), and
 # `held` the seconds it had run when paused. Nothing ticks, so a clock keeps time while the bot is down.
+#
+# Every command that says one clock's time also returns it, for `{_1[seconds]}`: `name`, `seconds` and
+# `milliseconds` (the time it says: left for a countdown, run for the rest), `running` and `length`.
 CLOCKS: tuple[Derived, ...] = (
     Derived(
         name="clock",
@@ -579,6 +595,7 @@ CLOCKS: tuple[Derived, ...] = (
             f" {{({_CS}:len ?? 0) > 0}} ( echo clocks: {{{_CS}:keys}} )"
             " ( echo no clocks. Start one with {$channel.prefix}clockstart <name> [length] )"
         ),
+        note="returns `seconds`, `milliseconds`, `running` and `length` too: `clock raid && echo {_1[seconds]}`",
         declarations=('1 name=name required=no "which clock; none to list them"',),
     ),
     Derived(
@@ -587,19 +604,25 @@ CLOCKS: tuple[Derived, ...] = (
         # A name that reads as a length is `clockstart 10m` with the name left out. A `"` or `\` would end
         # or escape the quoted key in _FORGET, leaving a clock nobody can stop.
         body=(
-            "ifelse {(arg.name:duration ?? -1) >= 0 or arg.name:len > 25}"
-            " ( fail 2 usage: {$channel.prefix}clockstart <name> [length], like {$channel.prefix}clockstart raid 10m )"
+            "ifelse {(arg.name:duration ?? -1) >= 0 or arg.name:len > 25"
+            f' or (arg.length ?? "paused") != "paused" and ({_LENGTH} ?? -1) < 0'
+            ' or (arg.paused ?? "paused") != "paused"}'
+            " ( fail 2 usage: {$channel.prefix}clockstart <name> [length] [paused],"
+            " like {$channel.prefix}clockstart raid 10m )"
             r""" {"\"" in arg.name or "\\" in arg.name} ( fail 2 a clock's name can't have \" or \\ in it )"""
-            f" {{(arg.length ?? 0) > {MAX_CLOCK_DAYS * 86400}}}"
+            f" {{({_LENGTH} ?? 0) > {MAX_CLOCK_DAYS * 86400}}}"
             f" ( fail 2 a clock counts down from at most {MAX_CLOCK_DAYS} days )"
             f" {{({_CS}:len ?? 0) >= {MAX_CLOCKS} and not arg.name in {_CS}}}"
             f" ( fail 1 there are {MAX_CLOCKS} clocks already. Stop one first: {{{_CS}:keys}} )"
-            " ( result from={$now.unix} held={0} len={(arg.length ?? 0)} -- ▶ {arg.name} started"
-            f" -> {_C} )"
+            f" ( result from={{not {_PAUSED} and {_NOW} or 0}} held={{0}} len={{({_LENGTH} ?? 0)}} -> {_C}"
+            f" && result name={{arg.name}} seconds={{{_C}[len]}} milliseconds={{{_C}[len] * 1000}}"
+            f" running={{{_C}[from] > 0}} length={{{_C}[len]}}"
+            f' -- {_ICON} {{arg.name}} {{{_C}[from] and "started" or "is set, paused"}} )'
         ),
         declarations=(
             '1 name=name required=yes "what to call it"',
-            '2 name=length type=duration required=no "how long to count down, like 10m; none to count up"',
+            '2 name=length required=no "how long to count down, like 10m; none to count up"',
+            '3 name=paused required=no "the word paused, to set it without starting it"',
         ),
         role="moderator",
     ),
@@ -608,7 +631,7 @@ CLOCKS: tuple[Derived, ...] = (
         summary="Pause a clock (moderators)",
         body=(
             f"ifelse {_NO_CLOCK} {{not {_C}[from]}} ( fail 1 {{arg.name}} is already paused )"
-            f" ( calc $now.unix - {_C}[from] -> {_C}[held] && calc 0 -> {_C}[from] && clock_show {{arg.name}} )"
+            f" ( calc {_NOW} - {_C}[from] -> {_C}[held] && calc 0 -> {_C}[from] && clock_show {{arg.name}} )"
         ),
         declarations=(_CLOCK_NAME,),
         role="moderator",
@@ -618,7 +641,7 @@ CLOCKS: tuple[Derived, ...] = (
         summary="Resume a paused clock (moderators)",
         body=(
             f"ifelse {_NO_CLOCK} {{{_C}[from]}} ( fail 1 {{arg.name}} is already running )"
-            f" ( calc $now.unix - {_C}[held] -> {_C}[from] && clock_show {{arg.name}} )"
+            f" ( calc {_NOW} - {_C}[held] -> {_C}[from] && clock_show {{arg.name}} )"
         ),
         declarations=(_CLOCK_NAME,),
         role="moderator",
@@ -647,7 +670,10 @@ CLOCKS: tuple[Derived, ...] = (
     Derived(
         name="clockstop",
         summary="Stop a clock and forget it (moderators)",
-        body=f"clock_show {{arg.name}} && {_FORGET} && echo ⏹ stopped: {{_1}}",
+        body=(
+            f"clock_show {{arg.name}} && {_FORGET} && result name={{arg.name}} seconds={{_1[seconds]}}"
+            " milliseconds={_1[milliseconds]} running={_1[running]} length={_1[length]} -- ⏹ stopped: {_1}"
+        ),
         declarations=(_CLOCK_NAME,),
         role="moderator",
     ),
@@ -664,10 +690,13 @@ CLOCKS: tuple[Derived, ...] = (
         name="clock_show",
         summary="Say one clock's time",
         body=(
-            f"ifelse {_NO_CLOCK} ( calc {_RAN} | ifelse {{not {_C}[len]}}"
-            f" ( echo {_ICON} {{arg.name}}: {{_:duration}} )"
-            f" {{_ >= {_C}[len]}} ( echo ⏰ {{arg.name}}: time's up )"
-            f" ( echo {_ICON} {{arg.name}}: {{({_C}[len] - _):duration}} left ) )"
+            # In whole milliseconds, which also drops what fractions of a second lose to rounding.
+            f"ifelse {_NO_CLOCK} ( calc ({_RAN} * 1000 + 0.5) // 1 | ifelse {{not {_C}[len]}}"
+            f" ( result {_shown('_ // 1000', '_')} -- {_ICON} {{arg.name}}: {{(_ // 1000):duration}} )"
+            f" {{_ >= {_C}[len] * 1000}} ( result {_shown('0', '0')} -- ⏰ {{arg.name}}: time's up )"
+            # Rounded up, so a 5m countdown starts at 5m and says 1s until it ends.
+            f" ( calc {_C}[len] * 1000 - _ | result {_shown('(_ + 999) // 1000', '_')}"
+            f" -- {_ICON} {{arg.name}}: {{((_ + 999) // 1000):duration}} left ) )"
         ),
         declarations=(_CLOCK_NAME,),
         internal=True,

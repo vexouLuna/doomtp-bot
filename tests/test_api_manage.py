@@ -150,6 +150,27 @@ async def test_a_pack_sets_a_members_rank_and_the_channel_only_raises_it(client:
     assert (await client.get(f"{OWN}/packs")).json()["packs"] == []
 
 
+async def test_a_pack_lists_what_it_requires(client: httpx.AsyncClient, app: Any) -> None:
+    """ADR-0042: `cc pack require|unrequire`, and a trigger that calls what is on the list."""
+    csrf = as_mod(client, app)
+    await _command(client, csrf, "theirs", "echo theirs")
+    csrf = as_user(client, app)
+    await client.post("/api/v1/me/packs", json={"name": "kit"}, headers=csrf)
+    await _command(client, csrf, "loose", "echo loose")
+    base = "/api/v1/me/packs/kit"
+    private = await client.put(f"{base}/requirements/command/theirs?owner=mod", headers=csrf)
+    assert private.status_code in (400, 404)
+    trigger = {"type": "raid", "expr": "loose"}
+    assert (await client.put(f"{base}/triggers/go", json=trigger, headers=csrf)).status_code == 400
+    added = await client.put(f"{base}/requirements/command/loose", headers=csrf)
+    assert added.status_code == 200, added.text
+    assert added.json()["requires"] == [{"kind": "command", "name": "loose", "owner": "friend", "commands": ["loose"]}]
+    assert (await client.put(f"{base}/triggers/go", json=trigger, headers=csrf)).status_code == 200
+    removed = await client.delete(f"{base}/requirements/command/loose", headers=csrf)
+    assert removed.status_code == 200 and removed.json()["requires"] == []
+    assert (await client.delete(f"{base}/requirements/command/loose", headers=csrf)).status_code == 404
+
+
 async def test_a_pack_owner_manages_its_triggers_as_chat_does(client: httpx.AsyncClient, app: Any) -> None:
     """ADR-0032: `cc pack trigger add|on|off|cooldown|rm`, under the same rules."""
     csrf = as_user(client, app)
@@ -171,7 +192,7 @@ async def test_a_pack_owner_manages_its_triggers_as_chat_does(client: httpx.Asyn
     for refused, why in (
         (put("fast", type="timer", expr="wave", schedule={"every_s": 300}), "every 15m"),
         (put("often", type="cron", expr="wave", schedule={"cron": "*/5 * * * *"}), "every 15 minutes"),
-        (put("other", type="raid", expr="loose"), "loose is neither"),
+        (put("other", type="raid", expr="loose"), "loose is none of them"),
         (put("inside", type="raid", expr="helper"), "helper is internal"),
     ):
         answer = await refused

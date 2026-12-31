@@ -150,6 +150,10 @@ def preflight(
         if failure is not None:
             return failure
         resolved = resolver.resolve(here, inv)
+        if resolved is None and here.calling_pack is not None and not inv.personal:
+            # Not 127: an unknown command is often silent, and the pack's owner has something to fix.
+            problem = f"{inv.name} isn't in its pack or the pack's requirements (cc pack require)"
+            return fail(inv.index, inv.name, Result.failure(Code.FAIL, problem))
         if resolved is None:
             return fail(inv.index, inv.name, Result.failure(Code.UNKNOWN, f"unknown command: {inv.name}"))
         resolved_map[inv.index] = resolved

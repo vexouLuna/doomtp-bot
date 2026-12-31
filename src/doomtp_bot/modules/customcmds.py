@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from doomtp_bot.customcmds import params
-from doomtp_bot.customcmds.packs import PACK_ROLES, Pack, PackService, SystemPackError
+from doomtp_bot.customcmds.packs import PACK_ROLES, Pack, PackService, Requirement, SystemPackError
 from doomtp_bot.customcmds.resolution import spec_for
 from doomtp_bot.customcmds.service import (
     CustomCommand,
@@ -18,6 +18,8 @@ from doomtp_bot.customcmds.service import (
     Publication,
     missing_grants,
 )
+from doomtp_bot.lang.ast import invocations
+from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context
 from doomtp_bot.modules._common import need, policy_of, rank, reject_filtered, user_arg
 from doomtp_bot.modules.automation import (
@@ -49,6 +51,7 @@ USAGE = (
     " run <id> [args…] |"
     " pack create|add|rm|share|list|info|delete <pack> [commands…] | pack internal <pack> <commands…> on|off |"
     " pack role <pack> <commands…> <role> |"
+    " pack require|unrequire <pack> [pack] [@owner] <name> |"
     " pack trigger list|add|rm|on|off|cooldown <pack> … |"
     " publish pack <pack> [global] |"
     " link <@owner name|name> [alias] | unlink <alias> | publish <name> [as <name>] | unpublish <name> |"
@@ -321,9 +324,12 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
             for c in members
         ]
         keys = _trigger_keys(ctx, pack)
+        requires = await packs.requirements(pack.id)
         return Result.success(
             f"{pack.name}: {', '.join(shown) or 'empty'} ({where})"
-            + (f"; triggers: {', '.join(keys)}" if keys else ""),
+            + (f"; triggers: {', '.join(keys)}" if keys else "")
+            + (f"; requires: {', '.join(map(_requirement_text, requires))}" if requires else "")
+            + await _undeclared_note(ctx, pack),
             {
                 "pack": pack.name,
                 "commands": [c.name for c in members],
@@ -331,6 +337,7 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
                 "roles": {c.name: c.pack_role for c in members if c.pack_role},
                 "published": published,
                 "triggers": keys,
+                "requires": [_requirement_data(r) for r in requires],
             },
         )
     if pack.is_system:
@@ -339,6 +346,8 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
         return await _pack_internal(ctx, packs, pack, v[3:], user_id)
     if action == "role":
         return await _pack_role(ctx, packs, pack, v[3:], user_id)
+    if action in ("require", "unrequire"):
+        return await _pack_require(ctx, packs, pack, v[3:], add=action == "require")
     if action == "delete":
         await packs.delete(pack)
         return Result.success(f"deleted pack {pack.name}; it is no longer published anywhere")
@@ -370,7 +379,88 @@ async def _pack(ctx: CommandContext, v: list[str], args: Args) -> Result:
         elif await packs.remove_member(pack, member):
             changed.append(member.name)
     verb = "added to" if action == "add" else "removed from"
-    return Result.success(f"{', '.join(changed) or 'nothing'} {verb} {pack.name}", changed)
+    return Result.success(
+        f"{', '.join(changed) or 'nothing'} {verb} {pack.name}" + await _undeclared_note(ctx, pack), changed
+    )
+
+
+def _requirement_text(requirement: Requirement) -> str:
+    kind = "pack " if requirement.kind == "pack" else ""
+    gone = "" if requirement.commands else ", gone"
+    return f"{kind}{requirement.name} (by @{requirement.owner_login}{gone})"
+
+
+def _requirement_data(requirement: Requirement) -> dict[str, Any]:
+    return {
+        "kind": requirement.kind,
+        "name": requirement.name,
+        "owner": requirement.owner_login,
+        "commands": list(requirement.commands),
+    }
+
+
+async def _undeclared_note(ctx: CommandContext, pack: Pack) -> str:
+    """Say which commands the pack's bodies call that neither it nor its requirements have: those calls are
+    refused when they run (ADR-0042)."""
+    if pack.is_system:
+        return ""
+    packs, runtime = _packs(ctx), service(ctx, "runtime")
+    members = await packs.members(pack.id)
+    known = {c.name for c in members} | {c.name for c, _ in await packs.required_commands(pack.id)}
+    missing: set[str] = set()
+    for member in members:
+        try:
+            body = _service(ctx).ast_for(member, ctx.channel.prefix)
+        except ParseError:  # saved under an older syntax; it doesn't run either
+            continue
+        missing |= {
+            inv.name
+            for inv in invocations(body)
+            if not inv.personal and inv.name not in known and runtime.resolver.resolve_name(ctx.exec, inv.name) is None
+        }
+    if not missing:
+        return ""
+    names = ", ".join(sorted(missing))
+    return (
+        f". ⚠ Its commands call {names}, which it doesn't have: {ctx.channel.prefix}cc pack require {pack.name} <name>"
+    )
+
+
+async def _pack_require(ctx: CommandContext, packs: PackService, pack: Pack, rest: list[str], *, add: bool) -> Result:
+    """`cc pack require|unrequire <pack> [pack] [@owner] <name>`: what else its commands and triggers may
+    call (ADR-0042)."""
+    words = list(rest)
+    kind = "pack" if len(words) > 1 and words[0].lower() == "pack" else "command"
+    if kind == "pack":
+        words.pop(0)
+    owner = words.pop(0) if len(words) > 1 and words[0].startswith("@") else None
+    if len(words) != 1:
+        verb = "require" if add else "unrequire"
+        raise CommandError(f"usage: {ctx.channel.prefix}cc pack {verb} <pack> [pack] [@owner] <name>")
+    name = words[0].lower()
+    if add:
+        owner_id = (await user_arg(ctx, owner))["id"] if owner is not None else None
+        added = await packs.require(pack, kind=kind, name=name, owner_user_id=owner_id)
+        note = "" if added.owner_login == _invoker(ctx)[1] else " " + EDIT_WARNING.format(owner=f"@{added.owner_login}")
+        return Result.success(
+            f"{pack.name} can now call {', '.join(added.commands)} (by @{added.owner_login}).{note}",
+            _requirement_data(added),
+        )
+    login = owner.lstrip("@").lower() if owner is not None else None
+    found = next(
+        (
+            r
+            for r in await packs.requirements(pack.id)
+            if (r.kind, r.name) == (kind, name) and login in (None, r.owner_login)
+        ),
+        None,
+    )
+    if found is None:
+        raise CommandError(f"{pack.name} doesn't require {name}")
+    await packs.unrequire(pack, found)
+    return Result.success(
+        f"{pack.name} no longer requires {name}" + await _undeclared_note(ctx, pack), _requirement_data(found)
+    )
 
 
 def _pack_trigger_data(trigger: Trigger) -> dict[str, Any]:
@@ -468,7 +558,7 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             raise CommandError(f"usage: {PACK_TRIGGER_USAGE}")
         need(v, 6, PACK_TRIGGER_USAGE)
         type_, match, schedule, expr = _pack_trigger_spec(v[5].lower(), args.raw_tail or " ".join(v[6:]))
-        members = await packs.members(pack.id)
+        commands, internal = await packs.trigger_calls(pack.id)
         trigger, new = await triggers.set_pack_trigger(
             pack_id=pack.id,
             key=key,
@@ -476,8 +566,8 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             expr=expr,
             match=match,
             schedule=schedule,
-            commands={c.name for c in members if not c.pack_internal},
-            internal={c.name for c in members if c.pack_internal},
+            commands=commands,
+            internal=internal,
             actor_user_id=user_id,
             via="chat",
         )
@@ -661,9 +751,12 @@ async def _publish_pack(ctx: CommandContext, v: list[str], scope: str) -> Result
         if keys
         else ""
     )
+    requires = await packs.requirements(pack.id)
+    uses = f" It also uses {', '.join(map(_requirement_text, requires))}." if requires else ""
     return Result.success(
         f"published pack {pack.name} {_where(scope)} ({names}).{owner_note} "
         f"⚠ Commands and triggers added to the pack later appear {_where(scope)} too."
+        + uses
         + triggers
         + _grant_warning(ctx, list(members), scope),
         {"pack": pack.name, "commands": [c.name for c in members], "triggers": keys},
@@ -814,7 +907,8 @@ _SUBCOMMANDS = {
             "versions": "[int]",
             "param": "[{position: str, name: str, type?: str, required?: bool, description?: str}]",
             "pack list": "[str]",
-            "pack info": "{pack: str, commands: [str], internal: [str], roles: {command: role}, published: [str], triggers: [str]}",
+            "pack info": "{pack: str, commands: [str], internal: [str], roles: {command: role}, published: [str], triggers: [str], requires: [{kind: str, name: str, owner: str, commands: [str]}]}",
+            "pack require, unrequire": "{kind: str, name: str, owner: str, commands: [str]}",
             "pack add, remove, internal, role": "[str]: the commands changed",
             "pack trigger list": "[{key: str, type: str, enabled: bool, expr: str, match: map, schedule: map, cooldown_s: int, user_cooldown_s: int}]",
             "pack trigger add, cooldown": "{key: str, type: str, enabled: bool, expr: str, match: map, schedule: map, cooldown_s: int, user_cooldown_s: int}",

@@ -9,7 +9,7 @@ audit entries are the same; only `via` differs.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ from doomtp_bot.api.routes.data import MAX_ROWS, _channel, _custom_json, _policy
 from doomtp_bot.api.routes.manage import ValueBody, _filter_check, _var_key, commit
 from doomtp_bot.api.routes.variables import _limits_json
 from doomtp_bot.customcmds import params
-from doomtp_bot.customcmds.packs import Pack, PackService, SystemPackError
+from doomtp_bot.customcmds.packs import Pack, PackService, Requirement, SystemPackError
 from doomtp_bot.customcmds.service import (
     CustomCommand,
     CustomCommandError,
@@ -347,6 +347,16 @@ async def _pack_json(request: Request, pack: Pack) -> dict[str, Any]:
         "shareable": bool(members) and all(c.shareable for c in members),
         "published": published,
         "triggers": [_pack_trigger_json(t) for t in _triggers(request).pack_triggers(pack.id)],
+        "requires": [_requirement_json(r) for r in await packs.requirements(pack.id)],
+    }
+
+
+def _requirement_json(requirement: Requirement) -> dict[str, Any]:
+    return {
+        "kind": requirement.kind,
+        "name": requirement.name,
+        "owner": requirement.owner_login,
+        "commands": list(requirement.commands),
     }
 
 
@@ -472,6 +482,53 @@ async def remove_pack_member(
     return await _pack_json(request, pack)
 
 
+# ── my packs' requirements (`cc pack require`, ADR-0042) ────────────────────
+@router.put("/me/packs/{name}/requirements/{kind}/{target}")
+async def require_in_pack(
+    request: Request,
+    name: str,
+    kind: Literal["pack", "command"],
+    target: str,
+    owner: str | None = Query(default=None, max_length=40),
+    caller: Caller = PERSONAL_WRITE,
+) -> dict[str, Any]:
+    """Let the pack call another pack's commands, or one command. `owner` says whose; without it, the caller's
+    own or the one published everywhere."""
+    user_id, _ = _me(caller)
+    pack = await _own_pack(request, user_id, name)
+    owner_id = None
+    if owner is not None:
+        user = await deps.twitch(request).resolve_user(owner.lstrip("@"))
+        if user is None:
+            raise HTTPException(status_code=404, detail=f"there is no user {owner}")
+        owner_id = user["id"]
+    try:
+        await _packs(request).require(pack, kind=kind, name=target, owner_user_id=owner_id, actor_via=caller.actor.via)
+    except CustomCommandError as exc:
+        raise _refused(exc) from exc
+    return await _pack_json(request, pack)
+
+
+@router.delete("/me/packs/{name}/requirements/{kind}/{target}")
+async def unrequire_in_pack(
+    request: Request,
+    name: str,
+    kind: Literal["pack", "command"],
+    target: str,
+    owner: str | None = Query(default=None, max_length=40),
+    caller: Caller = PERSONAL_WRITE,
+) -> dict[str, Any]:
+    user_id, _ = _me(caller)
+    pack, packs = await _own_pack(request, user_id, name), _packs(request)
+    login = owner.lstrip("@").lower() if owner is not None else None
+    for requirement in await packs.requirements(pack.id):
+        same = (requirement.kind, requirement.name) == (kind, target.lower())
+        if same and login in (None, requirement.owner_login):
+            await packs.unrequire(pack, requirement, actor_via=caller.actor.via)
+            return await _pack_json(request, pack)
+    raise HTTPException(status_code=404, detail=f"{pack.name} doesn't require {target.lower()}")
+
+
 # ── my packs' triggers (`cc pack trigger …`, ADR-0032) ──────────────────────
 class PackTriggerBody(BaseModel):
     """`cc pack trigger add`: the whole trigger. Cooldowns left out keep what it had (0 for a new one)."""
@@ -513,8 +570,7 @@ async def set_pack_trigger(
     """Add or replace one of the pack's triggers, which run wherever it is published and its module is on."""
     user_id, _ = _me(caller)
     pack = await _own_pack(request, user_id, name)
-    packs = _packs(request)
-    members = await packs.members(pack.id)
+    commands, internal = await _packs(request).trigger_calls(pack.id)
     try:
         trigger, created = await _triggers(request).set_pack_trigger(
             pack_id=pack.id,
@@ -525,8 +581,8 @@ async def set_pack_trigger(
             schedule=body.schedule,
             cooldown_s=body.cooldown_s,
             user_cooldown_s=body.user_cooldown_s,
-            commands={c.name for c in members if not c.pack_internal},
-            internal={c.name for c in members if c.pack_internal},
+            commands=commands,
+            internal=internal,
             actor_user_id=user_id,
             via=caller.actor.via,
         )

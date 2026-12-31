@@ -32,7 +32,7 @@ class CustomTarget:
     version: int
     body: Node
     publication: str | None = None  # set when reached through a channel publication, not a personal link
-    #: The pack it was reached through. Its body can call that pack's internal members (ADR-0019).
+    #: The pack it was reached through. Its body calls that pack's members and requirements (ADR-0042).
     pack_id: str | None = None
     #: A system pack member: a sentinel, so it doesn't count toward the custom command depth.
     system: bool = False
