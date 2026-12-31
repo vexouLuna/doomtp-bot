@@ -25,7 +25,7 @@ Accessor    ::= 'len' | 'keys' | 'values' | 'template' | 'human' | Type
 Key         ::= Identifier | Expression
 Atom        ::= Number | String | 'true' | 'false' | '(' Expression ')' | Placeholder | Reference
 Reference   ::= '$' BotRoot '.' Identifier
-              | '$item'
+              | '$item' | '$itemnumber'
               | '_' Digits? ( '.' ( 'code' | 'message' | 'data' ) )?
               | 'arg' '.' ( Digits ( '+' | '+raw' )? | Identifier )
               | 'args'

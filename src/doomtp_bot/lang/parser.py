@@ -66,7 +66,8 @@ BOT_FIELDS: dict[str, frozenset[str]] = {
 }
 # Roots a placeholder may start with, besides variables and `_`/`_N` (spec §2.7).
 REGISTERED_ROOTS = frozenset(
-    {"$" + root for root in BOT_FIELDS} | {"$item", "arg", "args", "cmd", "event", "match", "cooldown", "denied", "run"}
+    {"$" + root for root in BOT_FIELDS}
+    | {"$item", "$itemnumber", "arg", "args", "cmd", "event", "match", "cooldown", "denied", "run"}
 )
 # Roots whose dots walk a structure the bot defines, as deep as it goes.
 PATH_ROOTS = frozenset({"event", "match", "cooldown", "denied", "run", "cmd"})
@@ -1278,7 +1279,7 @@ class _Parser:
         return segments
 
     def ref(self) -> Expr | None:
-        """Ref <- '$item' / '$' BotRoot '.' Field / ResultRef / 'arg' '.' ArgSeg / 'args' / PathRoot Path / VarRef"""
+        """Ref <- '$item' / '$itemnumber' / '$' BotRoot '.' Field / ResultRef / 'arg' '.' ArgSeg / 'args' / PathRoot Path / VarRef"""
         start = self.pos
         dollar = self.s.startswith("$", start)
         if dollar:
@@ -1291,6 +1292,8 @@ class _Parser:
             if self.s.startswith(".", self.pos):
                 raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start, hint="read inside it with [ ]: {$item[key]}")
             return Ref("$item")
+        if dollar and root == "itemnumber":
+            return Ref("$itemnumber")
         if dollar:
             if root not in BOT_FIELDS or "$" + root not in self.params.registered_roots:
                 raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start)

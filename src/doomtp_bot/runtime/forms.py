@@ -59,11 +59,12 @@ FORMS: tuple[Form, ...] = (
         "foreach",
         "foreach [list] ( do )",
         "Run commands once for each item of a list or map",
-        "{$item} is the item; for a map {$item[key]} and {$item[value]}. Without a list it takes the one piped in. "
+        "{$item} is the item; for a map {$item[key]} and {$item[value]}. {$itemnumber} counts them from 1. Without a list it takes the one piped in. "
         "It stops at the first item that fails, and gives back the list of results. Every turn counts toward the "
         "commands a run may hold. Spec §8.5.",
         Example("{sign}foreach {channel.points} ( echo {$item[key]} has {$item[value]} )", "alice has 40, bob has 7"),
         Example("{sign}foreach [1,2,3] ( calc $item * 2 )", "2, 4, 6"),
+        Example('{sign}foreach [7,3] ( echo #{$itemnumber}: {$item} ) | jointext " | "', "#1: 7 | #2: 3"),
     ),
     _form(
         "|",

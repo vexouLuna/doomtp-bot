@@ -242,6 +242,8 @@ async def convert(
         raise ConversionError("expected one of: " + ", ".join(choices))
     elif type_name in ("list", "map"):
         kind = list if type_name == "list" else dict
+        if isinstance(value, Shown):
+            value = value.value
         if isinstance(value, kind):  # a single placeholder's list or map passes through untouched
             return value
         try:

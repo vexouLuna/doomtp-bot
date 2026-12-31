@@ -366,6 +366,13 @@ async def test_a_name_is_not_only_digits(h: Harness) -> None:
     assert await h.say("alice", "!8ball") == "yes"
 
 
+async def test_a_map_parameter_takes_a_result_s_map(h: Harness) -> None:
+    """`{_}` is the result's message as text, but a `map` parameter gets the map itself, an empty one too."""
+    await h.add("alice", "size", "echo {arg.m:len} left")
+    await h.say("alice", '!cc param size 1 name=m type=map required=yes "a map"')
+    assert await h.say("alice", "!merge [] [] | size {_}") == "0 left"
+
+
 async def test_a_name_is_not_a_form(h: Harness) -> None:
     """`!switch …` and `!ifelse …` always parse as the forms (ADR-0037), so no command takes their names."""
     from doomtp_bot.customcmds.service import CustomCommandError
