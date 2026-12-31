@@ -36,7 +36,7 @@ log = structlog.get_logger(__name__)
 # Not only digits: `!100` is a number, and a line starting with one is an expression (ADR-0018).
 NAME_RE = re.compile(r"^(?![0-9]+$)[a-z0-9][a-z0-9_-]{0,31}$")
 # The language's own words (spec §8.2, §8.3): a command of either name could never be run (ADR-0037).
-FORM_NAMES = frozenset({"ifelse", "switch"})
+FORM_NAMES = frozenset({"ifelse", "switch", "foreach"})
 MAX_BODY_CHARS = 2000
 # Namespaces a published command can't write on its own: a channel mod grants each variable
 # by name (ADR-0010, variable-access-matrix §4).

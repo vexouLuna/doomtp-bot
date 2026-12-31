@@ -11,7 +11,7 @@ from typing import Any
 # JSON-like data. Covariant containers so list[str] / dict[str, bool] are accepted; runtime values are list/dict.
 type Value = None | bool | int | float | str | Sequence[Value] | Mapping[str, Value]
 
-MAX_DATA_BYTES = 4096
+MAX_DATA_BYTES = 64 * 1024  # an all-time score map of some 3,000 chatters
 MAX_MESSAGE_CHARS = 2000
 
 

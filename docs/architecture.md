@@ -55,6 +55,8 @@ A multi-channel Twitch chat bot written in Python, self-hosted on a homelab in a
 | [ADR-0039](adr/0039-chat-pronouns.md) | Chatters' pronouns, looked up by the bot (`/api/v2/channels/{login}/pronouns`) |
 | [ADR-0042](adr/0042-pack-requirements.md) | Pack requirements: calling other packs' commands |
 | [ADR-0043](adr/0043-configurable-run-limits.md) | Run limits a bot admin can change |
+| [ADR-0044](adr/0044-list-commands.md) | Commands that sort, compare and combine lists and maps |
+| [ADR-0045](adr/0045-foreach.md) | `foreach`, a loop over a list or map |
 
 ---
 
@@ -661,7 +663,7 @@ A **race window** remains: a mod can act after the message has already been sent
 | `GET /healthz`, `GET /readyz` | Now | Liveness, and readiness with component detail: EventSub, tokens, both databases, log queue depth, backfill status, channels |
 | `GET /metrics` | Now | The §13 counters in Prometheus text (ADR-0015). Unauthenticated like the two above, and it names no channel or user. |
 | `/auth/*` | Now | Bot OAuth setup and broadcaster connect (elevated or full tier) |
-| `GET /api/v1/commands` | **Now** | **All** commands with their full specs, then the language's forms (`ifelse`, `switch`, the operators) with `kind: "form"` and their syntax as `usage` (ADR-0037, `runtime/forms.py`). Feeds the public docs page. |
+| `GET /api/v1/commands` | **Now** | **All** commands with their full specs, then the language's forms (`ifelse`, `switch`, `foreach`, the operators) with `kind: "form"` and their syntax as `usage` (ADR-0037, `runtime/forms.py`). Feeds the public docs page. |
 | `GET /api/v1/channels/{login}/commands` | **Now** | The effective command list for a channel, including enabled state, roles, cooldowns and publications |
 | `POST /api/v1/parse` | **Now** | Tokens, AST, errors and warnings from the authoritative parser (ADR-0011). Powers editor diagnostics. |
 | `POST /api/v1/explain` | **Now** | Same output as `!explain`. Public, as the editor's preview. The optional `as_user` (with the `badges` to assume) needs an API key or an admin session (§4.4). |
@@ -767,6 +769,7 @@ src/doomtp_bot/
 │               variables.py customcmds.py filters.py automod.py triggers.py explain.py _common.py
 │               moderation.py logsearch.py                                 ✔ timeout, ban, shoutout, chat modes, pins… (§4.3); log search
 │               services.py                                                ✔ BotServices: what the commands reach, typed
+│               lists.py                                                   ✔ `sort`, `max`, `union`… over lists and maps (ADR-0044)
 │               httpget.py                                                 ✔ `http get`, only in bot admins' commands (ADR-0020)
 └─ api/         app.py keys.py sessions.py access.py grammar.py            ✔ no pages: those are doomtp-web's (ADR-0016)
                 routes/ (health auth language session site data backfill  ✔ data: channels, modules,

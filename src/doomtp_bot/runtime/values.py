@@ -112,6 +112,43 @@ class Keyed(str):
         return self
 
 
+class Shown(str):
+    """A bare `{_}` or `{_N}` holding a list or map: its message, as everywhere, carrying the list for the few
+    that take one (`sort {_1}`, `foreach {_}`)."""
+
+    value: Any
+
+    def __new__(cls, text: str, value: Any) -> Shown:
+        self = super().__new__(cls, text)
+        self.value = value
+        return self
+
+
+def collection(value: Any) -> list[Any] | dict[str, Any] | None:
+    """The list or map a value is, holds or, typed as JSON text, says. None for anything else."""
+    if isinstance(value, Shown):
+        value = value.value
+    elif isinstance(value, str):
+        try:
+            value = from_json(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, (list, dict)) else None
+
+
+def entries(items: list[Any] | dict[str, Any]) -> list[Any]:
+    """The items to go through; a map's are `{key, value}`."""
+    return [{"key": k, "value": v} for k, v in items.items()] if isinstance(items, dict) else items
+
+
+def is_entry(item: Any) -> bool:
+    return isinstance(item, dict) and item.keys() == {"key", "value"}
+
+
+def show_item(item: Any) -> str:
+    return f"{item['key']}: {render(item['value'])}" if is_entry(item) else render(item)
+
+
 # ── type conversion (§7.4) ──────────────────────────────────────────────────
 class ConversionError(ValueError):
     pass

@@ -37,7 +37,7 @@ MODULE = "basic"
             Example("{sign}random", "42"),
             Example("{sign}random 1-6 | echo you rolled {_1}", "you rolled 4"),
             Example("{sign}random 1-100 {$chatter.name} {$now.date}", "17"),
-            Example('{sign}random ["rock","paper","scissors"]', "paper"),
+            Example('{sign}random {!split "rock paper scissors"}', "paper"),
             Example("{sign}random {channel.quotes} | echo #{_1[key]}: {_1[value]}", "#3: never again"),
         ),
         default_cooldowns={"everyone": Cooldown(tier_s=2, user_s=5)},

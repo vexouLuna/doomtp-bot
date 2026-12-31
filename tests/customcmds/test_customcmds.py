@@ -370,9 +370,23 @@ async def test_a_name_is_not_a_form(h: Harness) -> None:
     """`!switch …` and `!ifelse …` always parse as the forms (ADR-0037), so no command takes their names."""
     from doomtp_bot.customcmds.service import CustomCommandError
 
-    for name in ("switch", "ifelse"):
+    for name in ("switch", "ifelse", "foreach"):
         with pytest.raises(CustomCommandError, match="part of the command language"):
             await h.add("alice", name, "echo 1")
+
+
+async def test_foreach_runs_custom_commands_that_loop_themselves(h: Harness) -> None:
+    """Each body's loops are counted as that body's (ADR-0045), and `$item` stays with the loop it is in."""
+    await h.add("alice", "twice", "foreach [1,2] ( echo {arg.1}{$item} )")
+    await h.add("alice", "both", "foreach {!split a,b ,} ( twice {$item} )")
+    assert await h.say("alice", "!both") == "a1, a2, b1, b2"
+    await h.add("alice", "peek", "echo {$item}")
+    refused = await h.run("alice", "!foreach [1] ( peek )")
+    assert isinstance(refused.result.data, dict) and refused.result.data["error"] == "E_BAD_REFERENCE"
+    many = "[" + ",".join("1" for _ in range(17)) + "]"  # each turn is `twice` and its echo
+    assert (await h.run("alice", f"!foreach {many} ( twice x )")).result.message == (
+        "foreach over 17 items takes 34 commands (max 32)"
+    )
 
 
 async def test_bodies_are_parsed_in_body_context(h: Harness) -> None:

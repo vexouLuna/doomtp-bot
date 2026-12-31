@@ -86,7 +86,7 @@ A type is either **declared once** in the command's parameter definition, or giv
 
 ## 4. Context (read-only)
 
-A `$` root takes exactly one field (`$channel.next_stream` one more). `cmd`, `event`, `match`, `cooldown`, `denied` and `run` are structures the bot defines, so their dots go as deep as the structure does.
+A `$` root takes exactly one field (`$channel.next_stream` one more), except `$item`, which is a value: `{$item[key]}`. `cmd`, `event`, `match`, `cooldown`, `denied` and `run` are structures the bot defines, so their dots go as deep as the structure does.
 
 The tables below are generated from `triggers/reference.py` (`scripts/reference_docs.py`); the site's language page serves the same data.
 
@@ -102,6 +102,7 @@ The tables below are generated from `triggers/reference.py` (`scripts/reference_
 | `{run.*}` | this run | anywhere |
 | `{cooldown.*}` | the cooldown that refused the command | `on_cooldown` callbacks |
 | `{denied.*}` | why the command was refused | `on_denied` callbacks |
+| `{$item}` | the item a `foreach` is on; a map's is `{key, value}` | inside `foreach ( … )` |
 | `{event.*}` | the trigger's payload, per type (§4.2) | custom commands and triggers |
 | `{match.*}` | a listener regex's captures: `0` (whole match), `1..N`, named groups | listeners |
 
