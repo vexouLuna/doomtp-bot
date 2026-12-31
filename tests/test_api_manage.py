@@ -196,11 +196,12 @@ async def test_a_pack_owner_manages_its_triggers_as_chat_does(client: httpx.Asyn
         (put("fast", type="timer", expr="wave", schedule={"every_s": 300}), "every 15m"),
         (put("often", type="cron", expr="wave", schedule={"cron": "*/5 * * * *"}), "every 15 minutes"),
         (put("other", type="raid", expr="loose"), "loose is none of them"),
-        (put("inside", type="raid", expr="helper"), "helper is internal"),
     ):
         answer = await refused
         assert answer.status_code == 400 and why in answer.json()["detail"], answer.text
 
+    assert (await put("inside", type="raid", expr="helper")).status_code == 200  # internal, but its own pack's
+    await client.delete(f"{base}/inside", headers=csrf)
     replaced = await put("hourly", type="timer", expr="wave", schedule={"every_s": 1800})
     assert (replaced.json()["created"], replaced.json()["cooldown_s"]) == (False, 60)  # cooldowns kept
     off = await client.patch(f"{base}/hourly", json={"enabled": False, "cooldown_s": 0}, headers=csrf)

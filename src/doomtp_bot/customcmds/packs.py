@@ -213,13 +213,11 @@ class PackService:
             for r in rows
         ]
 
-    async def trigger_calls(self, pack_id: str) -> tuple[set[str], set[str]]:
-        """The custom commands the pack's triggers may call (its public members and what it requires), and
-        its internal members, which they may not (ADR-0032, ADR-0042)."""
-        members = await self.members(pack_id)
-        public = {c.name for c in members if not c.pack_internal}
-        internal = {c.name for c in members if c.pack_internal}
-        return public | ({c.name for c, _ in await self.required_commands(pack_id)} - internal), internal
+    async def trigger_calls(self, pack_id: str) -> set[str]:
+        """The custom commands the pack's triggers may call: its members, internal ones too, and what it
+        requires (ADR-0032, ADR-0042)."""
+        own = {c.name for c in await self.members(pack_id)}
+        return own | {c.name for c, _ in await self.required_commands(pack_id)}
 
     async def undeclared_calls(
         self, pack: Pack, everywhere: Callable[[str], bool], prefix: str = DEFAULT_PREFIX

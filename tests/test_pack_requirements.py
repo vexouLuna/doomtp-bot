@@ -72,6 +72,18 @@ async def test_a_packs_trigger_starts_a_clock(h: Harness, redeem: Any) -> None: 
     assert await redeem() == ["clockstart isn't in its pack or the pack's requirements (cc pack require)"]
 
 
+async def test_a_trigger_calls_its_packs_internal_commands(h: Harness, redeem: Any) -> None:  # noqa: F811
+    await _pack(h, "clockstart bald")
+    await h.say("alice", "!cc pack internal game mine on")
+    await h.say("alice", "!cc pack require game clockstart")
+    added = await h.say("alice", "!cc pack trigger add game go event redemption mine") or ""
+    assert added.startswith("game trigger go added")
+    await h.say("mod", "!cc publish pack @alice game")
+    assert await redeem() == ["▶ bald started"]
+    report = await h.run("mod", "!mine")
+    assert report.result is not None and report.result.code == Code.UNKNOWN  # chat still can't type it
+
+
 async def test_the_channel_keeps_control_of_a_required_command(h: Harness, redeem: Any) -> None:  # noqa: F811
     await _pack(h)
     await h.say("alice", "!cc pack require game clockstart")
