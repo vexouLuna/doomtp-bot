@@ -1,3 +1,3 @@
 """doomtp-bot — multi-channel Twitch chat bot. See docs/architecture.md."""
 
-__version__ = "0.32.0"
+__version__ = "0.33.0"
