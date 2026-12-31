@@ -78,6 +78,8 @@ OPTION_ACCESSORS = ("time", "number", "percent")
 TYPE_NAMES = ("str", "int", "float", "bool", "range", "duration", "user", "url", "list", "map")
 # Commands whose arguments are one expression (ADR-0018 item 6).
 EXPR_COMMANDS = frozenset({"check", "calc"})
+# Words the grammar owns where a command would go: no command can have these names.
+FORM_NAMES = frozenset({"ifelse", "switch", "foreach"})
 # Longest first; each alternative requires a following '.' (spec §C.6 VarNs).
 VAR_NAMESPACES = (
     "publisher.channel.chatter",
@@ -752,6 +754,9 @@ class _Parser:
         if personal:
             self.pos += 1
         name = self.name()
+        if not personal and name in FORM_NAMES:  # only `{!…}` gets here with one: elsewhere it was read as the form
+            hint = f"{name} can't go inside {{!…}}: put it after the |, with the commands in its ( … )"
+            raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start, hint=hint)
         if not personal and name in EXPR_COMMANDS:
             return Invocation(0, name, personal, (), None, (start, self.pos), expr=self.expr_args())
         args: list[Arg] = []

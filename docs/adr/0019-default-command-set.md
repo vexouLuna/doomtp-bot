@@ -38,6 +38,8 @@ These stay as they are, plus:
 - **`random`** takes an optional seed of any type: the same seed always gives the same result. It also
   picks one element from a list or map, with data `{key, value}`. An empty collection fails with
   `E_EMPTY`.
+- **`userbyid`** and **`userbyname`** (added 2026-12-31) give a Twitch user as `{id, name, display}`, the map the
+  `user` type gives. They are two commands because a username can be all digits. No such user is code 3.
 - **`shoutout`** is Twitch's native card only, with no chat line. It is silent on success and fails
   with code 1 and Twitch's reason otherwise.
 - **Moderation candidates:** `ban`/`unban`/`untimeout`, `delete`, `warn`, `announce`, `chatmode`, `clear`,
