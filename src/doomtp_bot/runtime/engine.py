@@ -209,6 +209,7 @@ class Runtime:
             await self._settle(report, ctx)
             return self._finish(report, started, ctx)
 
+        ctx.commands, ctx.loops = pre.commands, pre.loops
         scope = Scope(pre.resolved, scope_args, pre.bodies)
         report = RunReport(text, Result(), "runtime", ast=node)
         try:

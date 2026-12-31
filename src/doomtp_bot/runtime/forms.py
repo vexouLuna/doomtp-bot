@@ -1,6 +1,6 @@
 """The language's forms, listed beside the commands (ADR-0037 G7).
 
-`ifelse`, `switch` and the operators are grammar: the parser builds them, so they have no permission,
+`ifelse`, `switch`, `foreach` and the operators are grammar: the parser builds them, so they have no permission,
 cooldown or toggle, and their branches run lazily. This table only describes them, in the shape of a
 command, so `/api/v1/commands`, `!help` and the editor can show them where a reader looks for commands.
 """
@@ -56,6 +56,16 @@ FORMS: tuple[Form, ...] = (
         Example("{sign}random 1-3 | switch {_} 1 ( echo one ) 2 ( echo two ) ( echo three )", "two"),
     ),
     _form(
+        "foreach",
+        "foreach [list] ( do )",
+        "Run commands once for each item of a list or map",
+        "{$item} is the item; for a map {$item[key]} and {$item[value]}. Without a list it takes the one piped in. "
+        "It stops at the first item that fails, and gives back the list of results. Every turn counts toward the "
+        "commands a run may hold. Spec §8.5.",
+        Example("{sign}foreach {channel.points} ( echo {$item[key]} has {$item[value]} )", "alice has 40, bob has 7"),
+        Example("{sign}foreach [1,2,3] ( calc $item * 2 )", "2, 4, 6"),
+    ),
+    _form(
         "|",
         "a | b",
         "Pipe: run b with a's result as its input",
@@ -81,7 +91,7 @@ FORMS: tuple[Form, ...] = (
         "( )",
         "( a … )",
         "Group: treat what's inside as one command",
-        "Groups change the order operators apply in, and are the branches of ifelse and switch. Spec §3.2.",
+        "Groups change the order operators apply in, and are the branches of ifelse and switch and the body of foreach. Spec §3.2.",
         Example("{sign}( random 1-6 | echo rolled {_} ) -> chatter.last", "rolled 4"),
     ),
     _form(

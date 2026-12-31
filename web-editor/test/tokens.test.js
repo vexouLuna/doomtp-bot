@@ -115,6 +115,13 @@ describe("the lexer", () => {
     expect(classes("\u{1F3DC}100", { context: "line" })).toBe("prefix:\u{1F3DC} command:100");
   });
 
+  it("reads the item of a foreach as a root, in a key too", () => {
+    expect(classes("foreach {_} ( echo {$item[key]} )")).toBe(
+      "command:foreach ph.open:{ ph.root:_ ph.close:} operator:( command:echo " +
+        "ph.open:{ ph.root:$item ph.op:[ ph.path:key ph.op:] ph.close:} operator:)",
+    );
+  });
+
   it("reads ifelse as a command with groups", () => {
     expect(classes("ifelse {x.y > 1} ( echo a ) ( echo b )")).toBe(
       "command:ifelse ph.open:{ ph.root:x ph.path:.y ph.op:> ph.num:1 ph.close:} operator:( " +

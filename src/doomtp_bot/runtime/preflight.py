@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from doomtp_bot.lang.ast import (
     And,
     Expr,
+    ForEach,
     Group,
     IfElse,
     Invocation,
@@ -54,27 +55,34 @@ class Preflight:
     result: Result | None = None
     failed_index: int | None = None
     failed_name: str | None = None
+    commands: int = 0  # how many the run holds, each `foreach` body counted once
+    # What one turn of a `foreach` counts, by the custom command it is in ("" for the line) and its place there.
+    loops: dict[tuple[str, int], int] = field(default_factory=dict)
 
 
-def first_invocations(node: Node) -> list[Invocation]:
-    """The invocations that can run first in `node`: an `ifelse` starts with either branch."""
+def first_invocations(node: Node, stdin: bool = False) -> list[Invocation]:
+    """The invocations that can run first in `node`: an `ifelse` starts with either branch.
+
+    `stdin` asks for those a pipe feeds: a `foreach` keeps the piped list to itself."""
     match node:
         case Invocation():
             return [node]
         case And(left, _) | Or(left, _) | Pipe(left, _):
-            return first_invocations(left)
+            return first_invocations(left, stdin)
         case Group(inner) | Store(inner, _, _):
-            return first_invocations(inner)
+            return first_invocations(inner, stdin)
         case IfElse(_, then, else_):
-            return first_invocations(then) + (first_invocations(else_) if else_ is not None else [])
+            return first_invocations(then, stdin) + (first_invocations(else_, stdin) if else_ is not None else [])
         case Switch():
-            return [inv for branch in node.branches for inv in first_invocations(branch)]
+            return [inv for branch in node.branches for inv in first_invocations(branch, stdin)]
+        case ForEach(_, body):
+            return [] if stdin else first_invocations(body)
     raise TypeError(f"not an AST node: {node!r}")
 
 
 def stdin_receivers(node: Node) -> set[int]:
     """Invocation indexes that receive pipe stdin (the first evaluated invocation of each pipe's right side)."""
-    found = {inv.index for inv in first_invocations(node.right)} if isinstance(node, Pipe) else set[int]()
+    found = {inv.index for inv in first_invocations(node.right, stdin=True)} if isinstance(node, Pipe) else set[int]()
     return found.union(*(stdin_receivers(child) for child in child_nodes(node)))
 
 
@@ -105,6 +113,10 @@ def check_expr(expr: Expr, index: int, ctx: ExecContext) -> tuple[str, str] | No
             return f"{{{root}}} is not available here", reference
         if root.startswith("_") and root != "_" and int(root[1:]) >= index:
             return f"{reference} refers to a command that runs later", reference
+        if root == "$item":
+            if not ctx.in_loop:
+                return "{$item} is only there inside foreach ( … )", reference
+            continue
         if root.startswith("$") and not bot_field_known(root, ref.path[0]):
             return f"{root} has no field {ref.path[0]}", reference
     return None
@@ -212,12 +224,14 @@ def preflight(
         return None
 
     def check_cond(
-        form: IfElse | Switch, here: ExecContext, resolved_map: dict[int, Resolved], stack: tuple[str, ...]
+        form: IfElse | Switch | ForEach, here: ExecContext, resolved_map: dict[int, Resolved], stack: tuple[str, ...]
     ) -> Preflight | None:
-        """`ifelse`'s condition, or `switch`'s subject and case values, run before any branch, so only
+        """`ifelse`'s condition, `switch`'s subject and case values, or `foreach`'s list, run before any branch, so only
         commands before them have results."""
         if isinstance(form, IfElse):
             first, words = first_invocations(form.then)[0].index, [form.cond]
+        elif isinstance(form, ForEach):
+            first, words = first_invocations(form.body)[0].index, [form.subject or ()]
         else:
             first, words = first_invocations(form.cases[0][1])[0].index, [form.subject, *(v for v, _ in form.cases)]
         for word in words:
@@ -247,6 +261,7 @@ def preflight(
             here,
             context=Context.BODY,
             publisher=target.publisher(inv.name),
+            in_loop=False,  # `$item` belongs to the text the `foreach` is in
         )
         resolved_map = outcome.bodies.setdefault(target.command_id, {})
         seen = expanded.get(target.command_id)
@@ -318,6 +333,14 @@ def preflight(
                 return check_cond(n, here, resolved_map, stack) or check_branches(branches, sub)
             case Switch():
                 return check_cond(n, here, resolved_map, stack) or check_branches(list(n.branches), sub)
+            case ForEach(_, body, at):
+                failure = check_cond(n, here, resolved_map, stack)
+                if failure is None:
+                    before = counted
+                    inside = dataclasses.replace(here, in_loop=True)
+                    failure = walk(body, inside, resolved_map, receives_stdin, stack, branch)
+                    outcome.loops[stack[-1] if stack else "", at] = counted - before
+                return failure
         return None
 
     def check_branches(branches: list[Node], sub: Callable[[Node, bool], Preflight | None]) -> Preflight | None:
@@ -334,4 +357,5 @@ def preflight(
         return None
 
     failure = walk(node, ctx, outcome.resolved, stdin_receivers(node), ())
+    outcome.commands = counted
     return failure if failure is not None else outcome

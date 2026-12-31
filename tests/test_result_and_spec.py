@@ -66,7 +66,7 @@ def test_spec_rejects_invalid_params(params: tuple[Param, ...]) -> None:
 
 def test_no_spec_hard_codes_a_command_sign() -> None:
     """Channels pick their own sign, so spec text writes `{sign}` and never a literal one."""
-    hard_coded = re.compile(r"(?<![\w`])!(?=[a-z])")
+    hard_coded = re.compile(r"(?<![\w`{])!(?=[a-z])")  # `{!` is the language's, whatever the sign
     offenders = []
     for cmd in builtin_registry().all():
         spec = cmd.spec

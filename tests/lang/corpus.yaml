@@ -381,3 +381,33 @@ cases:
     context: body
     input: 'switch'
     error: E_MISSING_OPERAND
+
+  # ADR-0045: foreach.
+  - id: V2.47-foreach
+    context: body
+    input: 'foreach {channel.points} ( echo {$item[key]} && echo {$item} )'
+    ast: 'ForEach("{channel.points}", Group(And(echo["{$item[key]}"], echo["{$item}"])))'
+
+  - id: V2.48-foreach-piped-glued-and-stored
+    input: '!split a,b , | foreach (echo {$item}) -> channel.x'
+    ast: 'Pipe(split["a,b",","], Store(ForEach(Group(echo["{$item}"])), channel.x))'
+
+  - id: V2.49-foreach-needs-a-group
+    context: body
+    input: 'foreach {channel.points} echo hi'
+    error: E_EXPR_SYNTAX
+
+  - id: V2.50-foreach-needs-a-body
+    context: body
+    input: 'foreach {channel.points}'
+    error: E_MISSING_OPERAND
+
+  - id: V2.51-item-is-read-with-brackets
+    context: body
+    input: 'foreach {channel.points} ( echo {$item.key} )'
+    error: E_BAD_PLACEHOLDER
+
+  - id: V2.52-foreach-ends-after-its-body
+    context: body
+    input: 'foreach [1,2] ( echo a ) ( echo b )'
+    error: E_UNEXPECTED_OPERATOR
