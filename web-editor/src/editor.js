@@ -45,13 +45,22 @@ class DoomtpEditor extends HTMLElement {
     };
     const host = document.createElement("div");
     host.className = "dtb-editor";
+    // An Escape that closed the completion list is spent: a dialog around the editor must not close on it too.
+    host.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && event.defaultPrevented) event.stopPropagation();
+    });
     this.appendChild(host);
     this.report = document.createElement("div");
     this.report.className = "dtb-report";
     this.report.hidden = true;
     this.report.setAttribute("aria-live", "polite");
     this.appendChild(this.report);
-    if (this.textarea) this.textarea.hidden = true;
+    if (this.textarea) {
+      this.textarea.hidden = true;
+      // A click on the textarea's <label> lands on it even while hidden; the editor is what it means now.
+      this.textarea.addEventListener("click", () => this.view?.focus());
+    }
+    const label = this.textarea?.labels?.[0]?.textContent.trim() || this.textarea?.getAttribute("aria-label");
 
     this.prefixOption = new Compartment();
     this.view = new EditorView({
@@ -62,6 +71,7 @@ class DoomtpEditor extends HTMLElement {
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap, ...completionKeymap, ...lintKeymap]),
           EditorView.lineWrapping,
+          EditorView.contentAttributes.of(label ? { "aria-label": label } : {}),
           placeholderText(this.getAttribute("hint") || ""),
           lintGutter(),
           highlighting(this.options),
@@ -79,6 +89,15 @@ class DoomtpEditor extends HTMLElement {
 
   get value() {
     return this.view ? this.view.state.doc.toString() : "";
+  }
+
+  /** Replace the text, for a page that changes it after the editor is built. */
+  set value(text) {
+    if (!this.view) {
+      if (this.textarea) this.textarea.value = text;
+    } else if (text !== this.value) {
+      this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text } });
+    }
   }
 
   /** Keep the original textarea current, so a plain form submit still posts what is on screen. */

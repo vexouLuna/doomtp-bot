@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -17,6 +17,7 @@ from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, NotACommand, ParserParams, parse, preprocess_line, strip_prefix
 from doomtp_bot.runtime.context import ChannelInfo, Chatter, ExecContext, Publisher, RunCancelled
 from doomtp_bot.runtime.executor import Executor, Scope, ScopeArgs
+from doomtp_bot.runtime.limits import RunLimits
 from doomtp_bot.runtime.namespaces import is_reserved_var_name
 from doomtp_bot.runtime.output import CallbackKind, Origin, decide_output
 from doomtp_bot.runtime.policy import AllowAllPolicy, Policy
@@ -116,6 +117,7 @@ class Runtime:
         custom: CustomLoader | None = None,
         services: Services | None = None,
         expr_timeout: float = EXPR_TIMEOUT_S,
+        limits: Callable[[], RunLimits] = RunLimits,
     ) -> None:
         self.registry = registry
         self.policy: Policy = policy or AllowAllPolicy()
@@ -128,6 +130,7 @@ class Runtime:
         self.services = services or Services()
         self.services.registry, self.services.runtime = registry, self
         self.expr_timeout = expr_timeout
+        self.limits = limits
         self.executor = Executor(self.policy)
 
     # ── context construction ────────────────────────────────────────────────
@@ -141,6 +144,7 @@ class Runtime:
     ) -> ExecContext:
         kwargs.setdefault("resolve_user", self.resolve_user)
         kwargs.setdefault("services", self.services)
+        kwargs.setdefault("limits", self.limits())
         return ExecContext(
             context=context,
             channel=channel,

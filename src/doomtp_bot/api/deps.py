@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from doomtp_bot.api.sessions import AdminAuth
     from doomtp_bot.channels.capabilities import CapabilityProbe
     from doomtp_bot.channels.manager import ChannelManager
+    from doomtp_bot.customcmds.limits import RunLimitStore
     from doomtp_bot.customcmds.packs import PackService
     from doomtp_bot.customcmds.service import CustomCommandService
     from doomtp_bot.filters.service import FilterService
@@ -77,6 +78,10 @@ def filters(request: Request) -> FilterService:
 
 def http_hosts(request: Request) -> HostStore:
     return cast("HostStore", required(request, "http_hosts"))
+
+
+def run_limits(request: Request) -> RunLimitStore:
+    return cast("RunLimitStore", required(request, "run_limits"))
 
 
 def packs(request: Request) -> PackService:

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import pytest
 
 from doomtp_bot.audit.log import read_audit
+from doomtp_bot.customcmds.limits import RunLimitStore
 from doomtp_bot.lang.parser import Context
 from doomtp_bot.modules import builtin_registry
 from doomtp_bot.modules.services import BotServices
@@ -182,6 +183,18 @@ async def test_admin_http_edits_the_list(h: Harness) -> None:
     assert (await h.run("owner", "!admin http limit host 30")).send == "at most 30 a minute per host"
     assert (await h.run("owner", "!admin http limit")).send == "10/min per channel, 30/min per host"
     assert "needs a dot" in ((await h.run("owner", "!admin http allow localhost")).send or "")
+
+
+async def test_admin_limit_shows_and_sets_the_run_limits(h: Harness, dbs: Databases) -> None:
+    services = h.runtime.services
+    assert isinstance(services, BotServices)
+    services.run_limits = RunLimitStore(dbs.bot)
+    h.runtime.limits = services.run_limits.limits
+    assert (await h.run("owner", "!admin limit")).send == "32 commands a run, custom commands 6 deep"
+    assert (await h.run("owner", "!admin limit commands 2")).send == "commands limit is now 2"
+    assert (await h.run("owner", "!echo a && echo b && echo c")).send == "too many commands (max 2)"
+    assert "from 1 to 12" in ((await h.run("owner", "!admin limit nesting 13")).send or "")
+    assert "usage" in ((await h.run("owner", "!admin limit depth 3")).send or "")
 
 
 async def test_chat_never_takes_a_secrets_value(h: Harness) -> None:
