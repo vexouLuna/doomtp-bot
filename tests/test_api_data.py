@@ -16,6 +16,7 @@ from doomtp_bot.channels.manager import ChannelManager
 from doomtp_bot.chatlog.writer import ChatLogWriter
 from doomtp_bot.clock import now_ms
 from doomtp_bot.core.health import ComponentHealth, HealthRegistry, Status
+from doomtp_bot.customcmds.limits import RunLimitStore
 from doomtp_bot.customcmds.packs import PackService
 from doomtp_bot.customcmds.resolution import CustomCommandLoader
 from doomtp_bot.customcmds.service import CustomCommandService
@@ -93,11 +94,13 @@ async def app_and_keys(
     triggers = TriggerService(dbs.bot, filters=filters)
     await triggers.reload()
     packs = PackService(dbs.bot, customcmds)
+    run_limits = RunLimitStore(dbs.bot)
     runtime = Runtime(
         builtin_registry(),
         policy=policy,
         custom=CustomCommandLoader(customcmds, packs),
         services=BotServices(policy=policy, customcmds=customcmds, packs=packs),
+        limits=run_limits.limits,
     )
     triggers.parser_params = runtime.parser_params
     triggers.everywhere = lambda name: runtime.registry.get(name) is not None
@@ -132,6 +135,7 @@ async def app_and_keys(
             "chatlog_db": dbs.chatlog,
             "api_keys": keys,
             "http_hosts": http_hosts,
+            "run_limits": run_limits,
             "backfill": backfill,
         },
         admin_password=PASSWORD,
@@ -911,3 +915,16 @@ async def test_alternate_prefixes_are_set_checked_and_listed(client: httpx.Async
     assert swap.status_code == 200 and swap.json()["prefix"] == "?"
     cleared = await client.patch(base, json={"alt_prefixes": []}, headers=auth(write_key))
     assert cleared.json()["alt_prefixes"] == []
+
+
+async def test_run_limits_change_what_a_run_may_hold(client: httpx.AsyncClient, write_key: str) -> None:
+    headers = auth(write_key)
+    read = (await client.get("/api/v1/run-limits", headers=headers)).json()
+    assert read == {"commands": 32, "nesting": 6, "max": {"commands": 100, "nesting": 12}}
+    changed = await client.patch("/api/v1/run-limits", headers=headers, json={"commands": 2})
+    assert changed.json() == {"commands": 2, "nesting": 6}
+    assert (await client.get("/api/v1/language")).json()["limits"]["MAX_INVOCATIONS"] == 2
+    explained = await client.post("/api/v1/explain", json={"text": "echo a && echo b && echo c", "context": "body"})
+    assert explained.json()["failure"]["message"] == "too many commands (max 2)"
+    for bad in ({"commands": 0}, {"commands": 101}, {"nesting": 13}):
+        assert (await client.patch("/api/v1/run-limits", headers=headers, json=bad)).status_code == 422

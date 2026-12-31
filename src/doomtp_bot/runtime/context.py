@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from doomtp_bot.lang.parser import DEFAULT_PREFIX, Context
+from doomtp_bot.runtime.limits import RunLimits
 from doomtp_bot.runtime.services import Services
 from doomtp_bot.runtime.values import UserResolver
 from doomtp_bot.runtime.variables import ANY, DeclaredVariables
@@ -105,6 +106,7 @@ class ExecContext:
     # `!explain --run`: evaluate, but commit no writes, no cooldowns, and send nothing (spec §9).
     dry_run: bool = False
     services: Services = field(default_factory=Services)
+    limits: RunLimits = RunLimits()  # as they stood when the run began (ADR-0043)
     is_cancelled: Callable[[], bool] = lambda: False
     rng: random.Random = field(default_factory=random.Random)
     clock: Callable[[], float] = time.time

@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from doomtp_bot.customcmds.limits import RunLimitError
 from doomtp_bot.customcmds.packs import custom_modules
 from doomtp_bot.customcmds.resolution import MODULE as CUSTOM_MODULE
 from doomtp_bot.ints import ascii_int
@@ -463,7 +464,7 @@ async def _prefix(ctx: CommandContext, v: list[str], args: Args) -> Result:
 ADMIN_USAGE = (
     "admin add|remove <user> | quota|valuecap|listitems|names default [value]"
     " | quota|valuecap|listitems|names <channel|publisher|chatter> <name> [value|reset]"
-    " | http list|allow|deny|secret|limit …"
+    " | limit [commands|nesting <number>] | http list|allow|deny|secret|limit …"
 )
 ADMIN_HTTP_USAGE = (
     "admin http list | allow <host> [http] | deny <host> | secret <host> clear | limit [channel|host <per minute>]"
@@ -515,6 +516,24 @@ async def _admin_limit(ctx: CommandContext, v: list[str]) -> Result:
     if size is None:
         return Result.success(f"{label} {what} is back to the default")
     return Result.success(f"{label} {what} is now {_show_limit(limit, size)}", size)
+
+
+async def _admin_run_limits(ctx: CommandContext, v: list[str]) -> Result:
+    """`!admin limit`: how many commands one run may hold and how deep custom commands nest (ADR-0043)."""
+    store, rest = service(ctx, "run_limits"), v[1:]
+    if not rest:
+        limits = store.limits()
+        text = f"{limits.commands} commands a run, custom commands {limits.nesting} deep"
+        return Result.success(text, limits.as_dict())
+    key = rest[0].lower()
+    if len(rest) != 2 or key not in ("commands", "nesting") or ascii_int(rest[1]) is None:
+        raise CommandError("usage: admin limit [commands|nesting <number>]")
+    who = actor(ctx)
+    try:
+        limits = await store.set(**{key: ascii_int(rest[1])}, actor=who.user_id, via=who.via)
+    except RunLimitError as exc:
+        raise CommandError(str(exc)) from None
+    return Result.success(f"{key} limit is now {getattr(limits, key)}", limits.as_dict())
 
 
 def _show_host(entry: HostEntry) -> str:
@@ -581,6 +600,8 @@ async def _admin(ctx: CommandContext, v: list[str], args: Args) -> Result:
     action = v[0].lower()
     if action in _LIMITS:
         return await _admin_limit(ctx, v)
+    if action == "limit":
+        return await _admin_run_limits(ctx, v)
     if action == "http":
         return await _admin_http(ctx, v)
     need(v, 2, ADMIN_USAGE)
@@ -729,6 +750,7 @@ COMMANDS: tuple[Command, ...] = (
         _admin,
         {
             "a limit": "int: the size",
+            "limit": "{commands: int, nesting: int}",
             "http list": "{hosts: [map], limits: {channel_per_minute: int, host_per_minute: int}}",
             "http limit": "{channel_per_minute: int, host_per_minute: int}",
             "other forms": "none",

@@ -44,9 +44,6 @@ if TYPE_CHECKING:
     from doomtp_bot.runtime.resolver import Resolved, Resolver
     from doomtp_bot.runtime.variables import VariableAccess
 
-MAX_INVOCATIONS = 16
-MAX_CC_DEPTH = 3
-
 
 @dataclass
 class Preflight:
@@ -130,6 +127,7 @@ def preflight(
     checked against the person who typed it, never against the author (ADR-0009).
     """
     outcome = Preflight(ok=True)
+    limits = ctx.limits
     counted = 0
     costs: dict[str, int] = {}  # a custom command's invocations, counted once per expansion of its body
     expanded: dict[str, tuple[bool, int]] = {}  # (inside a branch, nesting depth) a body was checked at
@@ -193,11 +191,11 @@ def preflight(
     def count(n: int) -> Preflight | None:
         nonlocal counted
         counted += n
-        if counted > MAX_INVOCATIONS:
+        if counted > limits.commands:
             return fail(
                 None,
                 None,
-                error_result("E_TOO_MANY", f"too many commands (max {MAX_INVOCATIONS})", max=MAX_INVOCATIONS),
+                error_result("E_TOO_MANY", f"too many commands (max {limits.commands})", max=limits.commands),
             )
         return None
 
@@ -239,11 +237,11 @@ def preflight(
         assert target is not None
         if target.command_id in stack:
             return fail(inv.index, inv.name, error_result("E_CC_CYCLE", f"{inv.name} calls itself", command=inv.name))
-        if len(stack) + 1 > MAX_CC_DEPTH and not target.system:  # a sentinel is never too deep
+        if len(stack) + 1 > limits.nesting and not target.system:  # a sentinel is never too deep
             return fail(
                 inv.index,
                 inv.name,
-                error_result("E_CC_DEPTH", f"custom commands nested deeper than {MAX_CC_DEPTH}", max=MAX_CC_DEPTH),
+                error_result("E_CC_DEPTH", f"custom commands nested deeper than {limits.nesting}", max=limits.nesting),
             )
         body_ctx = dataclasses.replace(
             here,

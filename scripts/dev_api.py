@@ -51,6 +51,7 @@ from doomtp_bot.chatlog.live import LiveFeed
 from doomtp_bot.chatlog.writer import ChatLogWriter
 from doomtp_bot.core.events import ChatMessage, MessageDeleted, UserMessagesCleared
 from doomtp_bot.core.health import ComponentHealth, HealthRegistry, Status
+from doomtp_bot.customcmds.limits import RunLimitStore
 from doomtp_bot.customcmds.packs import PackService
 from doomtp_bot.customcmds.resolution import CustomCommandLoader
 from doomtp_bot.customcmds.service import CustomCommandService
@@ -297,11 +298,13 @@ async def main(args: argparse.Namespace) -> None:
     await triggers.reload()
     packs.on_published = triggers.reload
     twitch = StandInTwitch()
+    run_limits = RunLimitStore(dbs.bot)
     runtime = Runtime(
         builtin_registry(),
         policy=policy,
         custom=CustomCommandLoader(customcmds, packs),  # without it, explain knows no custom command
         services=BotServices(policy=policy, packs=packs, customcmds=customcmds),
+        limits=run_limits.limits,
     )
     triggers.parser_params = runtime.parser_params
     triggers.everywhere = lambda name: runtime.registry.get(name) is not None
@@ -357,6 +360,7 @@ async def main(args: argparse.Namespace) -> None:
         services={
             "customcmds": customcmds,
             "packs": packs,
+            "run_limits": run_limits,
             "triggers": triggers,
             "filters": filters,
             "health": health,

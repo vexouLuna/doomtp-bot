@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from doomtp_bot.customcmds.limits import RunLimitError, RunLimitStore
 from doomtp_bot.customcmds.resolution import CustomCommandLoader, published_specs
 from doomtp_bot.customcmds.service import CustomCommandError, CustomCommandService
 from doomtp_bot.filters.service import FilterService
@@ -18,10 +19,11 @@ from doomtp_bot.modules import builtin_registry
 from doomtp_bot.modules.services import BotServices
 from doomtp_bot.policy.service import PolicyService
 from doomtp_bot.runtime.engine import RunReport, Runtime
+from doomtp_bot.runtime.limits import MAX_COMMANDS, MAX_NESTING, RunLimits
 from doomtp_bot.runtime.result import Code, ErrorCode
 from doomtp_bot.runtime.values import MISSING
 from doomtp_bot.runtime.variables import VarKey
-from doomtp_bot.storage.db import Databases
+from doomtp_bot.storage.db import Databases, fetch_one
 from doomtp_bot.variables.access import VariableAccessPolicy
 from doomtp_bot.variables.store import PostgresVariableStore
 from tests.fakes import TickingClock, policy_with_channels
@@ -251,16 +253,38 @@ async def test_a_runtime_error_in_a_body_keeps_its_code_and_identifier(h: Harnes
 
 
 async def test_nesting_deeper_than_the_limit_fails_preflight(h: Harness) -> None:
-    await h.add("alice", "d4", "echo bottom")
-    for level in (3, 2, 1):
+    await h.add("alice", "d7", "echo bottom")
+    for level in range(6, 0, -1):
         await h.add("alice", f"d{level}", f"d{level + 1}")
     report = await h.run("alice", "!d1")
     assert isinstance(report.result.data, dict) and report.result.data["error"] == "E_CC_DEPTH"
+    assert await h.say("alice", "!d2") == "bottom"  # six deep
+
+
+async def test_an_admin_sets_the_run_limits(h: Harness, dbs: Databases) -> None:
+    """At the ceilings a run still works; the change outlives a restart and is audited (ADR-0043)."""
+    limits = RunLimitStore(dbs.bot)
+    h.runtime.limits = limits.limits
+    top = RunLimits(MAX_COMMANDS, MAX_NESTING)
+    assert await limits.set(commands=MAX_COMMANDS, nesting=MAX_NESTING, actor="1", via="chat") == top
+    fresh = RunLimitStore(dbs.bot)
+    await fresh.reload()
+    assert fresh.limits() == top
+    row = await fetch_one(dbs.bot, "SELECT 1 FROM public.audit_log WHERE action = 'run_limits.set'")
+    assert row is not None
+
+    await h.add("alice", f"d{MAX_NESTING}", "ifelse {1 == 1} ( ( echo {!echo bottom} ) )")
+    for level in range(MAX_NESTING - 1, 0, -1):
+        await h.add("alice", f"d{level}", f"ifelse {{1 == 1}} ( ( d{level + 1} | echo {{_}} ) )")
+    assert await h.say("alice", "!d1") == "bottom"
+    assert await h.say("alice", "!" + " | ".join(["echo x"] * MAX_COMMANDS)) == "x"
+    with pytest.raises(RunLimitError):
+        await limits.set(nesting=MAX_NESTING + 1, actor="1", via="chat")
 
 
 async def test_expanded_invocations_count_toward_the_limit(h: Harness) -> None:
     await h.add("alice", "ten", " && ".join(["echo a"] * 10))
-    report = await h.run("alice", "!ten && " + " && ".join(["echo x"] * 6))  # 1 + 10 + 6 = 17
+    report = await h.run("alice", "!ten && " + " && ".join(["echo x"] * 22))  # 1 + 10 + 22 = 33
     assert isinstance(report.result.data, dict) and report.result.data["error"] == "E_TOO_MANY"
 
 

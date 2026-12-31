@@ -34,6 +34,10 @@ and an ordinary form post still carries the same field. `context` is the parse c
 server, and `explain` adds the report under the editor: the parse error or a missing sign as you type, and
 the Explain button runs the line (writes discarded, nothing sent) to show what it would say.
 
+The editor takes its accessible name from the textarea's `<label>` (or `aria-label`), and a click on that label
+focuses it. A script reads and sets the text through the element's `value`, and hears each edit as a `dtb-change`
+event whose `detail.value` is the text.
+
 The lexer is also published on its own, as an ES module at `/static/editor/tokens.js`, for a site on the
 same origin that wants the editor's colours without the editor (doomtp-web colours every command it shows
 this way, ADR-0016):

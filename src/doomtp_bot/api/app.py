@@ -23,6 +23,7 @@ from doomtp_bot.api.routes import (
     language,
     log,
     manage,
+    run_limits,
     session,
     site,
     triggers,
@@ -71,7 +72,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(language.router)
     # /api/v1, one router per resource; no two of their routes can match the same request
-    for module in (data, backfill, filters, triggers, variables, http_hosts, log):
+    for module in (data, backfill, filters, triggers, variables, http_hosts, run_limits, log):
         app.include_router(module.router)
     app.include_router(manage.router)
     app.include_router(commands.router)

@@ -367,7 +367,7 @@ Each AST MUST record `syntax_version = "2.1"`. Custom command versions (ADR-0009
 
 ## 5. Static semantics (resolution and preflight)
 
-After parsing, and **before any invocation executes**, the implementation MUST run the steps below over the whole AST. That includes branches that might not run, and custom command bodies expanded recursively up to `MAX_CC_DEPTH (3)`.
+After parsing, and **before any invocation executes**, the implementation MUST run the steps below over the whole AST. That includes branches that might not run, and custom command bodies expanded recursively up to `MAX_CC_DEPTH (6)`.
 
 ### 5.1 Name resolution
 
@@ -403,7 +403,7 @@ For each resolved invocation, in this order:
 | 4 | Placeholder validity for this context (§7.2), and `_N` with 1 ≤ N < this invocation's index | 222 (`E_BAD_REFERENCE`) |
 | 5 | Store targets: namespace valid for the context, and write permitted per variable-access-matrix.md | the variable error (§6.2) for an invalid target, 126 for denied |
 | 6 | Custom command expansion: depth ≤ `MAX_CC_DEPTH`, no cycles | 224 (`E_CC_DEPTH`) / 223 (`E_CC_CYCLE`) |
-| 7 | Total invocations after expansion ≤ `MAX_INVOCATIONS (16)`; sentinels count, a custom command's body counts at every call, and an `ifelse` counts as its larger branch | 220 (`E_TOO_MANY`) |
+| 7 | Total invocations after expansion ≤ `MAX_INVOCATIONS (32)`; sentinels count, a custom command's body counts at every call, and an `ifelse` counts as its larger branch | 220 (`E_TOO_MANY`) |
 
 If any check fails, **no invocation executes.** The expression's result is the first failure in source order. Output rules for these codes are in §6.6.
 
@@ -784,8 +784,8 @@ With `--run`, it also evaluates the expression with a **discarded** write buffer
 | `MAX_INT_DIGITS` | 18 | §2.8 |
 | `MAX_EXPR_OPS` | 1000 per run | §7.8 |
 | `MAX_SUBST_DEPTH` | 3 | §7.7 |
-| `MAX_INVOCATIONS` | 16 (after expansion) | §5.2 |
-| `MAX_CC_DEPTH` | 3 | §5 |
+| `MAX_INVOCATIONS` | 32 (after expansion); a bot admin sets 1–100 (ADR-0043) | §5.2 |
+| `MAX_CC_DEPTH` | 6; a bot admin sets 1–12 (ADR-0043) | §5 |
 | `STAGE_TIMEOUT` | 3 s | §6.3 |
 | `EXPR_TIMEOUT` | 6 s | §6.3 |
 | `MAX_DATA_BYTES` | 4096 | §6.1 |

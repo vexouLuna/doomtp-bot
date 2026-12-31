@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from doomtp_bot.channels.manager import ChannelManager
     from doomtp_bot.chatlog.writer import ChatLogWriter
     from doomtp_bot.core.outbox import Outbox
+    from doomtp_bot.customcmds.limits import RunLimitStore
     from doomtp_bot.customcmds.packs import PackService
     from doomtp_bot.customcmds.service import CustomCommandService
     from doomtp_bot.filters.service import FilterService
@@ -48,6 +49,7 @@ class BotServices(Services):
     variable_access: VariableAccessPolicy | None = None
     http: HttpFetcher | None = None  # `http get` (ADR-0020)
     http_hosts: HostStore | None = None
+    run_limits: RunLimitStore | None = None  # `!admin limit` (ADR-0043)
     backfill: BackfillJobs | None = None  # `!backfill` queues jobs here (ADR-0024 §5)
     history: HistoryProvider | None = None
     twitch: TwitchService | None = None
@@ -92,6 +94,8 @@ def service(ctx: CommandContext, name: Literal["variable_access"]) -> VariableAc
 def service(ctx: CommandContext, name: Literal["http"]) -> HttpFetcher: ...
 @overload
 def service(ctx: CommandContext, name: Literal["http_hosts"]) -> HostStore: ...
+@overload
+def service(ctx: CommandContext, name: Literal["run_limits"]) -> RunLimitStore: ...
 @overload
 def service(ctx: CommandContext, name: Literal["twitch"]) -> TwitchService: ...
 @overload
