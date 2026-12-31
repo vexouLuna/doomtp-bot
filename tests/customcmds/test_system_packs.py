@@ -48,7 +48,7 @@ async def test_an_internal_member_runs_only_from_its_packs_bodies(h: Harness) ->
     await _blackjack(h)
     assert await h.say("bob", "!deal") == "dealt a card"
     reply = await h.say("alice", "!cc pack internal blackjack deal on")
-    assert reply == "deal in blackjack now internal: only its commands can call them"
+    assert reply == "deal in blackjack now internal: only its commands and triggers can call them"
 
     assert await h.say("bob", "!hit") == "dealt ace"  # its sibling still reaches it
     typed = await h.run("bob", "!deal")

@@ -29,6 +29,12 @@ command runs (2026-12-30).
   `!module disable <required pack>` and the channel's `!perm` still apply to the required commands.
 - **A required command keeps its own pack**: its helpers, its own requirements and its `publisher.*`.
 
+### Internal commands
+
+ADR-0032 refused a pack's internal commands in its triggers, because a trigger looked names up as chat does.
+It now looks in its own pack first, so a trigger may call them (2026-12-31). Internal means only that chat, and
+other packs, can't call it.
+
 ### Ranks
 
 A pack trigger runs at everyone's rank, and `clockstart` is for moderators, so the list alone would not have

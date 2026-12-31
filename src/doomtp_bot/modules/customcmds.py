@@ -546,7 +546,7 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             raise CommandError(f"usage: {PACK_TRIGGER_USAGE}")
         need(v, 6, PACK_TRIGGER_USAGE)
         type_, match, schedule, expr = _pack_trigger_spec(v[5].lower(), args.raw_tail or " ".join(v[6:]))
-        commands, internal = await packs.trigger_calls(pack.id)
+        commands = await packs.trigger_calls(pack.id)
         trigger, new = await triggers.set_pack_trigger(
             pack_id=pack.id,
             key=key,
@@ -555,7 +555,6 @@ async def _pack_trigger(ctx: CommandContext, v: list[str], args: Args) -> Result
             match=match,
             schedule=schedule,
             commands=commands,
-            internal=internal,
             actor_user_id=user_id,
             via="chat",
         )
@@ -593,7 +592,7 @@ async def _pack_internal(ctx: CommandContext, packs: PackService, pack: Pack, re
     for member in commands:
         if await packs.set_internal(pack, member, internal):
             changed.append(member.name)
-    state = "internal: only its commands can call them" if internal else "public again"
+    state = "internal: only its commands and triggers can call them" if internal else "public again"
     return Result.success(f"{', '.join(changed) or 'nothing'} in {pack.name} now {state}", changed)
 
 
