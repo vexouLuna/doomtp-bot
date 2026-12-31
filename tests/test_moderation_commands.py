@@ -55,6 +55,12 @@ class FakeTwitch:
         found = USERS.get(login.lower())
         return {"id": found[0], "name": found[1], "display": found[2]} if found else None
 
+    async def resolve_user_id(self, user_id: str) -> dict[str, str] | None:
+        if self.refuse is not None:
+            raise RuntimeError(self.refuse)
+        login = next((login for uid, login, _ in USERS.values() if uid == user_id), None)
+        return await self.resolve_user(login) if login else None
+
     async def ping_ms(self) -> int:
         if self.refuse is not None:
             raise RuntimeError(self.refuse)
@@ -270,6 +276,30 @@ async def test_latency_is_one_round_trip_to_twitch(h: Harness) -> None:
     h.twitch.refuse = "503"
     failed = await h.run("mod", "!latency")  # alice's tier is on its cooldown now
     assert failed.result.code == Code.FAIL and "didn't answer" in (failed.result.message or "")
+
+
+async def test_a_user_is_found_by_id_or_by_name(h: Harness) -> None:
+    owner = {"id": "1", "name": "owner", "display": "Owner"}
+    for line in ("!userbyid 1", "!userbyname @OWNER", "!foreach [1] ( userbyid {$item} ) | max by _[id]"):
+        report = await h.run("alice", line)
+        assert report.result.data == owner, line
+    assert (await h.run("alice", "!userbyid 1 | echo {_[name]} {_[id]}")).send == "owner 1"
+
+
+async def test_a_user_who_is_not_there_fails_with_not_found(h: Harness) -> None:
+    for line, code, said in (
+        ("!userbyid 404404", Code.NOT_FOUND, "no Twitch user 404404"),
+        ("!userbyname nobody_here", Code.NOT_FOUND, "no Twitch user nobody_here"),
+        ("!userbyid alice", Code.USAGE, "a number"),
+        ('!userbyname "two words"', Code.USAGE, "a Twitch username"),
+        ("!userbyid", Code.USAGE, "id is required"),
+    ):
+        report = await h.run("alice", line)
+        assert report.result.code == code and said in (report.result.message or ""), line
+    assert (await h.run("alice", "!userbyid 404404 || echo nobody")).send == "nobody"
+    h.twitch.refuse = "503"
+    failed = await h.run("alice", "!userbyid 1")
+    assert failed.result.code == Code.FAIL and failed.result.message == "Twitch didn't answer"
 
 
 async def test_mecho_takes_at_most_ten_lines(h: Harness) -> None:

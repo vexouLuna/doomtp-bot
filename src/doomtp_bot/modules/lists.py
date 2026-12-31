@@ -235,6 +235,27 @@ async def avg_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> Resu
     return Result.success(render(mean), mean)
 
 
+@command(
+    _spec(
+        name="len",
+        summary="How many items a list or map has",
+        description="Inside a placeholder, :len does the same: {channel.points:len}.",
+        params=(_LIST,),
+        data_schema={"": "int"},
+        examples=(
+            Example("{sign}len [3,10,7]", "3"),
+            Example("{sign}where {channel.points} _[value] > 10 | len", "2"),
+        ),
+    )
+)
+async def len_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> Result:
+    source = _source(args, stdin)
+    if args.values[source.rest :]:
+        raise CommandError("usage: len [list]")
+    count = len(source.items)
+    return Result.success(str(count), count)
+
+
 def _total(values: Sequence[Any], name: str) -> int | float:
     return ops.checked(sum(ops.number(value, name) for value in values))
 
@@ -491,6 +512,7 @@ COMMANDS: tuple[Command, ...] = (
     min_cmd,
     sum_cmd,
     avg_cmd,
+    len_cmd,
     where_cmd,
     each_cmd,
     take_cmd,

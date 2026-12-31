@@ -16,6 +16,7 @@ joining maps (2026-12-31).
 
 - **A `lists` module of small commands:** `sort`, `max`, `min`, `sum`, `avg`, `where`, `each`, `take`, `reverse`,
   `shuffle`, `unique`, `union`, `intersect`, `difference`, `symdiff`, `merge`, `split` and `jointext` (spec §8.4).
+- **`len`** (added the same day) is `:len` as a command, to end a pipe with.
 - **They behave like sentinels:** always on, no cooldown, role `everyone`, not logged. A pack can rely on them in
   every channel.
 - **A custom order is an expression, `by _[wins] / _[games]`,** evaluated once per item with `_` as the item.
@@ -33,7 +34,7 @@ joining maps (2026-12-31).
 
 ## Consequences
 
-- Eighteen names become built-in and win over a custom command of the same name. None was in use in production
+- Nineteen names become built-in and win over a custom command of the same name. None was in use in production
   when this was written, aliases and unpublished commands included (checked 2026-12-31).
 - A result held at most 4096 bytes, about 200 chatters' scores, so an all-time board would have stopped merging or
   sorting as it grew. The limit is 64 KB now, for every command; nothing stores or logs that data.

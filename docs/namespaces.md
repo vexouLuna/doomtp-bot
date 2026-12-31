@@ -57,7 +57,7 @@ A type is either **declared once** in the command's parameter definition, or giv
 | `bool` | `true/false/yes/no/on/off/1/0` | boolean |
 | `range` | `1-100` | map: `{arg.1[lo]}`, `{arg.1[hi]}` |
 | `duration` | `30s`, `10m`, `1h30m`, or plain seconds | integer seconds |
-| `user` | `@name`, `name` | resolved Twitch user, a map: `{arg.1[id]}`, `{arg.1[name]}`, `{arg.1[display]}` |
+| `user` | `@name`, `name` | resolved Twitch user, a map: `{arg.1[id]}`, `{arg.1[name]}`, `{arg.1[display]}`. `userbyname <name>` and `userbyid <id>` give the same map |
 | `choice(a,b,c)` | one of the listed values | string |
 | `url` | http(s) URLs | string (passes a URL safety check) |
 | `list` | a placeholder holding a list (passed through), or JSON `[…]` | list: `[i]`, `[-i]`, `:len` |

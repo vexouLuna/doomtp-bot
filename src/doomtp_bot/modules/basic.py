@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from doomtp_bot.modules.services import services
 from doomtp_bot.runtime.context import Args, CommandContext
@@ -101,4 +104,61 @@ async def latency_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> 
     return Result.success(f"{ms}ms", ms)
 
 
-COMMANDS: tuple[Command, ...] = (random_cmd, latency_cmd)
+_USER_DATA = {"": "{id: str, name: str (the login), display: str}"}
+
+
+async def _found(lookup: Callable[[str], Awaitable[dict[str, Any] | None]] | None, wanted: str) -> Result:
+    if lookup is None:
+        raise CommandError("not connected to Twitch", Code.FAIL)
+    try:
+        user = await lookup(wanted)
+    except Exception as exc:  # any failure is "no answer" to the person asking
+        raise CommandError("Twitch didn't answer", Code.FAIL) from exc
+    if user is None:
+        raise CommandError(f"no Twitch user {wanted}", Code.NOT_FOUND)
+    return Result.success(user["display"], dict(user))  # a copy: the client keeps its own
+
+
+@command(
+    CommandSpec(
+        name="userbyid",
+        module=MODULE,
+        summary="The Twitch user with an id",
+        description="Fails with code 3 when Twitch has no such user, so || can give another answer.",
+        params=(Param("1", "id", required=True, description="Their Twitch user id"),),
+        data_schema=_USER_DATA,
+        examples=(
+            Example("{sign}userbyid 80730642", "Alice"),
+            Example("{sign}userbyid {channel.winner} | echo {_[name]} won", "alice won"),
+        ),
+    )
+)
+async def userbyid_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> Result:
+    if not re.fullmatch(r"[0-9]{1,20}", args["id"]):
+        raise CommandError("id: expected a Twitch user id, which is a number")
+    twitch = services(ctx).twitch
+    return await _found(twitch.resolve_user_id if twitch is not None else None, args["id"])
+
+
+@command(
+    CommandSpec(
+        name="userbyname",
+        module=MODULE,
+        summary="The Twitch user with a username",
+        description="With or without the @. Fails with code 3 when Twitch has no such user, so || can give another answer.",
+        params=(Param("1", "name", required=True, description="Their username"),),
+        data_schema=_USER_DATA,
+        examples=(
+            Example("{sign}userbyname alice", "Alice"),
+            Example("{sign}userbyname @alice | echo {_[id]}", "80730642"),
+        ),
+    )
+)
+async def userbyname_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> Result:
+    match = re.fullmatch(r"@?([A-Za-z0-9_]{1,25})", args["name"])
+    if match is None:
+        raise CommandError("name: expected a Twitch username")
+    return await _found(ctx.exec.resolve_user, match[1].lower())
+
+
+COMMANDS: tuple[Command, ...] = (random_cmd, latency_cmd, userbyid_cmd, userbyname_cmd)
