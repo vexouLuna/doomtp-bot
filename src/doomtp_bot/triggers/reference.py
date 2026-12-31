@@ -296,6 +296,7 @@ ROOTS: dict[str, RootDoc] = {
         (
             FieldDoc("iso", "str", "ISO 8601 time, to the second", "2026-10-17T21:30:00+02:00"),
             FieldDoc("unix", "int", "epoch seconds", "1792265400"),
+            FieldDoc("unix_ms", "int", "epoch milliseconds", "1792265400123"),
             FieldDoc("date", "str", "the date, YYYY-MM-DD", "2026-10-17"),
             FieldDoc("time", "str", "the time, HH:MM", "21:30"),
             FieldDoc("weekday", "str", "day of the week, in English", "Saturday"),

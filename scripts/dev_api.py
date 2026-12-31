@@ -304,6 +304,7 @@ async def main(args: argparse.Namespace) -> None:
         services=BotServices(policy=policy, packs=packs, customcmds=customcmds),
     )
     triggers.parser_params = runtime.parser_params
+    triggers.everywhere = lambda name: runtime.registry.get(name) is not None
     await seed(policy, customcmds, packs, triggers=triggers, filters=filters)
     await triggers.reload()
 

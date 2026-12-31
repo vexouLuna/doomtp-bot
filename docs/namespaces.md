@@ -174,6 +174,7 @@ The time of the run, in the channel's timezone. Read in: anywhere.
 |---|---|---|---|
 | `{$now.iso}` | str | ISO 8601 time, to the second | `2026-10-17T21:30:00+02:00` |
 | `{$now.unix}` | int | epoch seconds | `1792265400` |
+| `{$now.unix_ms}` | int | epoch milliseconds | `1792265400123` |
 | `{$now.date}` | str | the date, YYYY-MM-DD | `2026-10-17` |
 | `{$now.time}` | str | the time, HH:MM | `21:30` |
 | `{$now.weekday}` | str | day of the week, in English | `Saturday` |

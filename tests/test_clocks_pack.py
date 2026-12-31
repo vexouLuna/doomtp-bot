@@ -97,7 +97,7 @@ async def test_adjust_moves_the_time_run(h: Harness, clock: FakeClock, paused: b
 
 
 async def test_bad_input_changes_nothing(h: Harness, clock: FakeClock) -> None:  # noqa: F811
-    usage = "usage: !clockstart <name> [length], like !clockstart raid 10m"
+    usage = "usage: !clockstart <name> [length] [paused], like !clockstart raid 10m"
     assert await h.say("mod", "!clockstart 10m") == usage  # the name was forgotten
     assert await h.say("mod", "!clockstart " + "x" * 26) == usage
     for line in ("!clockstart", "!clockstart raid soon", "!clockadjust raid -2m", "!clockpause"):
@@ -216,3 +216,47 @@ async def test_the_last_clock_a_channel_can_have_rings_too(
         await h.say("mod", f"!clockstart c{i}" + (" 1m" if i == MAX_CLOCKS - 1 else ""))
     clock.now += 60
     assert await tick() == [f"⏰ c{MAX_CLOCKS - 1}: time's up!"]
+
+
+async def test_a_clock_can_be_set_paused(h: Harness, clock: FakeClock) -> None:  # noqa: F811
+    assert await h.say("mod", "!clockstart run paused") == "⏸ run is set, paused"
+    assert await h.say("mod", "!clockstart raid 10m paused") == "⏸ raid is set, paused"
+    clock.now += 60
+    assert await h.say("alice", "!clock run") == "⏸ run: 0s"
+    assert await h.say("alice", "!clock raid") == "⏸ raid: 10m left"
+    assert await h.say("mod", "!clockresume raid") == "▶ raid: 10m left"
+    clock.now += 60
+    assert await h.say("alice", "!clock raid") == "▶ raid: 9m left"
+    assert await h.say("mod", "!clockstart raid 90") == "▶ raid started"  # a bare number is seconds
+    assert await h.say("alice", "!clock raid") == "▶ raid: 1m 30s left"
+    for bad in ("raid paused 10m", "raid 10m stopped", "raid -5", "raid 1.5", "raid " + "9" * 19):
+        report = await h.run("mod", f"!clockstart {bad}")
+        assert report.result is not None and report.result.code == Code.USAGE, bad
+
+
+async def test_a_clock_returns_its_time_in_parts(h: Harness, clock: FakeClock) -> None:  # noqa: F811
+    parts = "echo {_1[name]} {_1[seconds]} {_1[milliseconds]} {_1[running]} {_1[length]}"
+    clock.now += 0.4
+    assert await h.say("mod", f"!clockstart run && {parts}") == "run 0 0 true 0"
+    assert await h.say("mod", f"!clockstart raid 1m paused && {parts}") == "raid 60 60000 false 60"
+    clock.now += 65.25
+    assert await h.say("alice", f"!clock run && {parts}") == "run 65 65250 true 0"
+    await h.say("mod", "!clockresume raid")
+    clock.now += 0.25
+    assert await h.say("mod", f"!clockpause raid && {parts}") == "raid 60 59750 false 60"
+    assert await h.say("alice", "!clock raid") == "⏸ raid: 1m left"  # rounded up, as `seconds` is
+    assert await h.say("mod", f"!clockstop raid && {parts}") == "raid 60 59750 false 60"
+    await h.say("mod", "!clockstart raid 1s")
+    clock.now += 2
+    assert await h.say("alice", f"!clock raid && {parts}") == "raid 0 0 true 1"
+
+
+async def test_a_clock_from_before_milliseconds_still_runs(h: Harness, clock: FakeClock) -> None:  # noqa: F811
+    await h.say("mod", "!clockstart raid 10m")
+    await h.dbs.bot.execute(
+        "UPDATE variables SET value = %s WHERE name = 'clocks'",
+        (f'{{"raid":{{"from":{START},"held":0,"len":600}}}}',),
+    )
+    clock.now += 60.5
+    assert await h.say("alice", "!clock raid") == "▶ raid: 9m left"
+    assert await h.say("mod", "!clockpause raid") == "⏸ raid: 9m left"

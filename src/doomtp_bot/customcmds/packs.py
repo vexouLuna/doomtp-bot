@@ -14,6 +14,9 @@ from typing import Literal
 
 from doomtp_bot.clock import now_ms
 from doomtp_bot.customcmds.service import NAME_RE, CustomCommand, CustomCommandError, CustomCommandService
+from doomtp_bot.lang.ast import invocations
+from doomtp_bot.lang.errors import ParseError
+from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.policy.roles import BROADCASTER_RANK, BUILTIN_RANKS, GLOBAL
 from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, transaction
 
@@ -81,6 +84,18 @@ class PackPublication:
         return self.channel_id == GLOBAL
 
 
+@dataclass(frozen=True, slots=True)
+class Requirement:
+    """One entry of a pack's requirements list (ADR-0042): another pack, or one command."""
+
+    kind: Literal["pack", "command"]
+    name: str
+    owner_login: str
+    pack_id: str | None  # the required pack, or the one the required command is reached through
+    command_id: str | None
+    commands: tuple[str, ...]  # what it lets the pack call now; empty once it was deleted or made internal
+
+
 class PackService:
     """Pack storage. Command lookups go through the CustomCommandService it wraps."""
 
@@ -138,15 +153,107 @@ class PackService:
         )
         return [self.commands._command(r) for r in rows]
 
-    async def internal_member(self, pack_id: str, name: str) -> CustomCommand | None:
-        """The pack's internal member `name`, which only its own commands' bodies can call."""
+    async def member(self, pack_id: str, name: str) -> CustomCommand | None:
+        """The pack's member `name`, internal or not, as its own commands' bodies call it."""
         row = await fetch_one(
             self.conn,
             f"{self._member_select()} JOIN custom_command_pack_members m ON m.command_id = c.id"
-            " WHERE m.pack_id = %s AND m.internal AND c.status = 'active' AND c.name = %s",
+            " WHERE m.pack_id = %s AND c.status = 'active' AND c.name = %s",
             (pack_id, name.lower()),
         )
         return self.commands._command(row) if row else None
+
+    async def required_commands(self, pack_id: str, name: str | None = None) -> list[tuple[CustomCommand, Pack | None]]:
+        """The commands the pack's requirements let it call (ADR-0042), each with the pack it comes through;
+        only those named `name`, when given. The earliest requirement comes first."""
+        select = self.commands._SELECT.replace("SELECT c.*", self._WITH_PACK + ", m.role AS member_role", 1)
+        rows = await fetch_all(
+            self.conn,
+            f"{select}"
+            " JOIN custom_command_pack_requirements r ON r.pack_id = %s"
+            " LEFT JOIN custom_command_packs k ON k.id = r.requires_pack_id AND k.status = 'active'"
+            " LEFT JOIN custom_command_pack_members m ON m.pack_id = k.id AND m.command_id = c.id AND NOT m.internal"
+            " WHERE c.status = 'active' AND c.id = COALESCE(r.requires_command_id, m.command_id)"
+            " AND (r.requires_pack_id IS NULL OR m.command_id IS NOT NULL)"
+            " AND (%s::text IS NULL OR c.name = %s) ORDER BY r.added_at, c.name, c.id",
+            (pack_id, name and name.lower(), name and name.lower()),
+        )
+        return [(self.commands._command(r), self._pack_of(r) if r["pack_id_"] is not None else None) for r in rows]
+
+    async def requirements(self, pack_id: str) -> list[Requirement]:
+        """The pack's requirements list, oldest first."""
+        rows = await fetch_all(
+            self.conn,
+            "SELECT r.requires_pack_id, r.requires_command_id, k.name AS pack_name, c.name AS command_name,"
+            " COALESCE(c.owner_login, (SELECT o.owner_login FROM custom_commands o"
+            "  WHERE o.owner_user_id = k.owner_user_id ORDER BY o.updated_at DESC LIMIT 1)) AS owner_login"
+            " FROM custom_command_pack_requirements r"
+            " LEFT JOIN custom_command_packs k ON k.id = r.requires_pack_id"
+            " LEFT JOIN custom_commands c ON c.id = r.requires_command_id"
+            " WHERE r.pack_id = %s ORDER BY r.added_at, k.name, c.name",
+            (pack_id,),
+        )
+        found = await self.required_commands(pack_id)
+        return [
+            Requirement(
+                kind="pack" if r["requires_command_id"] is None else "command",
+                name=r["command_name"] or r["pack_name"],
+                owner_login=r["owner_login"] or "",
+                pack_id=r["requires_pack_id"],
+                command_id=r["requires_command_id"],
+                commands=tuple(
+                    dict.fromkeys(
+                        c.name
+                        for c, p in found
+                        if (p.id if p is not None else None) == r["requires_pack_id"]
+                        and r["requires_command_id"] in (None, c.id)
+                    )
+                ),
+            )
+            for r in rows
+        ]
+
+    async def trigger_calls(self, pack_id: str) -> tuple[set[str], set[str]]:
+        """The custom commands the pack's triggers may call (its public members and what it requires), and
+        its internal members, which they may not (ADR-0032, ADR-0042)."""
+        members = await self.members(pack_id)
+        public = {c.name for c in members if not c.pack_internal}
+        internal = {c.name for c in members if c.pack_internal}
+        return public | ({c.name for c, _ in await self.required_commands(pack_id)} - internal), internal
+
+    async def undeclared_calls(
+        self, pack: Pack, everywhere: Callable[[str], bool], prefix: str = DEFAULT_PREFIX
+    ) -> list[str]:
+        """The commands the pack's bodies call that neither it nor its requirements have, and that don't run
+        `everywhere`: those calls are refused when they run (ADR-0042)."""
+        if pack.is_system:
+            return []
+        members = await self.members(pack.id)
+        known = {c.name for c in members} | {c.name for c, _ in await self.required_commands(pack.id)}
+        missing: set[str] = set()
+        for member in members:
+            try:
+                body = self.commands.ast_for(member, prefix)
+            except ParseError:  # saved under an older syntax; it doesn't run either
+                continue
+            missing |= {inv.name for inv in invocations(body) if not inv.personal} - known
+        return sorted(name for name in missing if not everywhere(name))
+
+    async def _pack_offering(self, command: CustomCommand) -> Pack | None:
+        """The pack of its owner's that offers `command`, one published everywhere first."""
+        row = await fetch_one(
+            self.conn,
+            "SELECT k.* FROM custom_command_packs k JOIN custom_command_pack_members m ON m.pack_id = k.id"
+            " LEFT JOIN custom_command_pack_publications p"
+            "  ON p.pack_id = k.id AND p.channel_id = %s AND p.status = 'active'"
+            " WHERE m.command_id = %s AND NOT m.internal AND k.status = 'active' AND k.system_version IS NULL"
+            " ORDER BY p.pack_id IS NULL, k.created_at, k.id LIMIT 1",
+            (GLOBAL, command.id),
+        )
+        return self._pack(row) if row else None
+
+    async def _published_globally(self, pack: Pack) -> bool:
+        return any(k.id == pack.id and p.status == "active" for p, k in await self.publications_in(GLOBAL))
 
     def _member_select(self) -> str:
         """A command with its member row's rank and `internal`, for a query that joins
@@ -350,6 +457,71 @@ class PackService:
                     actor_via, pack.owner_user_id, "pack.rm", pack.id, {"command": command.name}, None
                 )
             return bool(cur.rowcount)
+
+    async def require(
+        self, pack: Pack, *, kind: str, name: str, owner_user_id: str | None = None, actor_via: str = "chat"
+    ) -> Requirement:
+        """Add a pack or a command to what `pack` may call (ADR-0042). `owner_user_id` says whose; without
+        one it is the pack owner's own, else the one published everywhere. Someone else's has to be shared or
+        published everywhere, as for linking and publishing it."""
+        if pack.is_system:
+            raise SystemPackError(pack)
+        name, mine = name.lower(), pack.owner_user_id
+        command: CustomCommand | None = None
+        through: Pack | None = None
+        if kind == "pack":
+            through = await self.by_owner(owner_user_id or mine, name)
+            if through is None and owner_user_id is None:
+                through = next((k for p, k in await self.publications_in(GLOBAL) if k.name == name), None)
+            if through is None:
+                raise CustomCommandError(f"there is no pack named {name} to require")
+            if through.id == pack.id:
+                raise CustomCommandError("a pack can't require itself")
+            if through.is_system:
+                raise CustomCommandError(f"{name} is a system pack: every command can call it already")
+            offered = await self.members(through.id, internal=False)
+            shared = bool(offered) and all(c.shareable for c in offered)
+            allowed = through.owner_user_id == mine or shared or await self._published_globally(through)
+        else:
+            command = await self.commands.by_owner(owner_user_id or mine, name)
+            if command is None and owner_user_id is None:
+                published = await self.commands.publication(GLOBAL, name)
+                in_pack = None if published is not None else await self.find_in_scope(GLOBAL, name)
+                command = published[1] if published is not None else in_pack[0] if in_pack is not None else None
+            if command is None:
+                raise CustomCommandError(f"there is no command named {name} to require")
+            through = await self._pack_offering(command)
+            if through is not None and through.id == pack.id:
+                raise CustomCommandError(f"{command.name} is in {pack.name} already")
+            allowed = (
+                command.owner_user_id == mine
+                or command.shareable
+                or any(c.id == command.id for _, c in await self.commands.publications_in(GLOBAL))
+                or (through is not None and await self._published_globally(through))
+            )
+        if not allowed:
+            raise CustomCommandError(f"{name} isn't shared, so other packs can't require it")
+        async with transaction(self.conn):
+            await self.conn.execute(
+                "INSERT INTO custom_command_pack_requirements (pack_id, requires_pack_id, requires_command_id, added_at)"
+                " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                (pack.id, through.id if through else None, command.id if command else None, now_ms()),
+            )
+            await self.commands._audit(actor_via, mine, "pack.require", pack.id, None, {"kind": kind, "name": name})
+        wanted = (through.id if through else None, command.id if command else None)
+        return next(r for r in await self.requirements(pack.id) if (r.pack_id, r.command_id) == wanted)
+
+    async def unrequire(self, pack: Pack, requirement: Requirement, *, actor_via: str = "chat") -> bool:
+        async with transaction(self.conn):
+            cur = await self.conn.execute(
+                "DELETE FROM custom_command_pack_requirements WHERE pack_id = %s"
+                " AND requires_pack_id IS NOT DISTINCT FROM %s AND requires_command_id IS NOT DISTINCT FROM %s",
+                (pack.id, requirement.pack_id, requirement.command_id),
+            )
+            if cur.rowcount:
+                before = {"kind": requirement.kind, "name": requirement.name}
+                await self.commands._audit(actor_via, pack.owner_user_id, "pack.unrequire", pack.id, before, None)
+        return bool(cur.rowcount)
 
     async def delete(self, pack: Pack, *, actor_via: str = "chat") -> None:
         async with transaction(self.conn):

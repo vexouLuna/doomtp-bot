@@ -61,7 +61,7 @@ BOT_FIELDS: dict[str, frozenset[str]] = {
     ),
     "publisher": frozenset({"id", "name", "display"}),
     "bot": frozenset({"name", "id", "version", "release", "commit", "uptime"}),
-    "now": frozenset({"iso", "unix", "date", "time", "weekday"}),
+    "now": frozenset({"iso", "unix", "unix_ms", "date", "time", "weekday"}),
 }
 # Roots a placeholder may start with, besides variables and `_`/`_N` (spec §2.7).
 REGISTERED_ROOTS = frozenset(
