@@ -23,7 +23,7 @@ from doomtp_bot.clock import now_ms
 from doomtp_bot.lang import SYNTAX_VERSION
 from doomtp_bot.lang.ast import Node, stores
 from doomtp_bot.lang.errors import ParseError
-from doomtp_bot.lang.parser import Context, ParserParams, parse
+from doomtp_bot.lang.parser import FORM_NAMES, Context, ParserParams, parse
 from doomtp_bot.policy.roles import GLOBAL
 from doomtp_bot.runtime.result import CommandError, to_json
 from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, fetch_value, transaction
@@ -35,8 +35,6 @@ log = structlog.get_logger(__name__)
 
 # Not only digits: `!100` is a number, and a line starting with one is an expression (ADR-0018).
 NAME_RE = re.compile(r"^(?![0-9]+$)[a-z0-9][a-z0-9_-]{0,31}$")
-# The language's own words (spec §8.2, §8.3): a command of either name could never be run (ADR-0037).
-FORM_NAMES = frozenset({"ifelse", "switch", "foreach"})
 MAX_BODY_CHARS = 2000
 # Namespaces a published command can't write on its own: a channel mod grants each variable
 # by name (ADR-0010, variable-access-matrix §4).
@@ -92,7 +90,7 @@ def new_id() -> str:
 def _check_name(name: str, what: str) -> None:
     if not NAME_RE.match(name):
         raise CustomCommandError(f"{what}: lowercase letters, digits, _ and -, up to 32, not only digits")
-    if name in FORM_NAMES:
+    if name in FORM_NAMES:  # it could never be run (ADR-0037)
         raise CustomCommandError(f"{name} is part of the command language")
 
 
