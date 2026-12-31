@@ -672,6 +672,7 @@ A reference is **missing** when:
 `{!cmd args}` runs one invocation while its enclosing invocation expands its arguments (§6.3 step 3), and its value is the command's `data` if it is not null, otherwise its `message`, otherwise missing.
 
 - It is an ordinary invocation: name resolution, preflight (permission, toggles, input mode), cooldowns and `MAX_INVOCATIONS` apply to it as to a pipeline stage. It has no stdin. Its `_` is the enclosing invocation's `_`.
+- It is a command, not a form: `{!ifelse …}`, `{!switch …}` and `{!foreach …}` are 201 (`E_BAD_PLACEHOLDER`). Use the form as its own stage: `sort {channel.points} | ifelse {_:len > 0} ( echo {_[0][key]} )`.
 - Substitutions are numbered −1, −2, … and don't take a `_N` index.
 - If it fails, the enclosing invocation fails with the same Result, so `{!fail 4 bad}` fails with code 4 and `{!nosuch}` with 127.
 - Substitutions nest (`{!echo {!random 1-6}}`) at most `MAX_SUBST_DEPTH (3)` deep. Deeper nesting fails with 236 (`E_SUBST_DEPTH`) when it runs.
@@ -767,6 +768,7 @@ In the `lists` module (ADR-0044), with the same rules as the sentinels: always o
 | `sort` | `[list] [asc\|desc] [by expression]` | the items in order; the direction may also come last |
 | `max`, `min` | `[list] [by expression]`, or numbers | the item; the first of equal ones. Nothing to pick from is 254 (`E_EMPTY`) |
 | `sum`, `avg` | `[list]`, or numbers | the number; an item that isn't one is 232 (`E_TYPE`) |
+| `len` | `[list]` | how many items, as `:len` gives |
 | `take` | `[list] count` | the first `count` items, or the last ones for a negative count |
 | `where` | `[list] expression` | the items it is true for (§7.8); one it has no value for is left out |
 | `each` | `[list] expression` | what it gives for each item; an item it has no value for is 230 (`E_MISSING_VALUE`) |

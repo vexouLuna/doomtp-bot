@@ -407,6 +407,11 @@ cases:
     input: 'foreach {channel.points} ( echo {$item.key} )'
     error: E_BAD_PLACEHOLDER
 
+  - id: V2.53-a-form-is-not-a-substitution
+    context: body
+    input: 'echo {!ifelse {_1:len > 0} (echo a) (echo b)}'
+    error: E_BAD_PLACEHOLDER
+
   - id: V2.52-foreach-ends-after-its-body
     context: body
     input: 'foreach [1,2] ( echo a ) ( echo b )'
