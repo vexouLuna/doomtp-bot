@@ -4,6 +4,7 @@
 **Date:** 2026-10-15
 **Deciders:** Project owner
 **Amends:** ADR-0029
+**Amended by:** ADR-0042 (a trigger may also call what its pack requires)
 
 ## Context
 

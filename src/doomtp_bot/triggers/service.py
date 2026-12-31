@@ -643,8 +643,8 @@ class TriggerService:
         via: str,
     ) -> tuple[Trigger, bool]:
         """The pack's owner adds or replaces its trigger `key` (ADR-0032): checked as a channel's trigger is,
-        and by the pack's own rules. `commands` are the pack's public members, the only custom commands it
-        may call; `internal` its helpers, named in the refusal. It runs at everyone's rank and keeps its
+        and by the pack's own rules. `commands` are the pack's public members and what it requires, the only custom
+        commands it may call; `internal` its helpers, named in the refusal. It runs at everyone's rank and keeps its
         on/off state when replaced, and its cooldowns unless they are given. Returns it and whether it is
         new. Audited as `trigger.pack_set`."""
         key = key.lower()
@@ -816,8 +816,8 @@ class TriggerService:
         return True
 
     def _check_pack_calls(self, expr: str, type_: str, commands: Collection[str], internal: Collection[str]) -> None:
-        """A pack's trigger calls only its pack's public commands and what runs everywhere (ADR-0032): what
-        else a name means differs from one channel to the next."""
+        """A pack's trigger calls only its pack's public commands, what the pack requires and what runs
+        everywhere (ADR-0032, ADR-0042): what else a name means differs from one channel to the next."""
         context = Context.LISTENER if type_ == "listener" else Context.TRIGGER
         for inv in invocations(parse(expr, context, self.parser_params("!"))):
             if inv.personal:
@@ -827,7 +827,8 @@ class TriggerService:
             if inv.name in internal:
                 raise TriggerError(f"{inv.name} is internal: a pack's trigger calls the pack's public commands")
             raise TriggerError(
-                f"a pack's trigger calls only its pack's commands and the built-ins, and {inv.name} is neither"
+                f"a pack's trigger calls only its pack's commands, the pack's requirements and the built-ins, and"
+                f" {inv.name} is none of them. Add it first: cc pack require <pack> {inv.name}"
             )
 
     def _check_expression(self, channel_id: str, expr: str, context: Context, prefix: str) -> None:

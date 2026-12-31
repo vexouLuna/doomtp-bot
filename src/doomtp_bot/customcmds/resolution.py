@@ -9,6 +9,7 @@ System packs (ADR-0019) are the exception: their members are sentinels, loaded o
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -22,7 +23,7 @@ from doomtp_bot.customcmds.service import CustomCommand, CustomCommandError, Cus
 from doomtp_bot.lang.ast import Invocation, Node, Placeholder, Text, endings, invocations
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import DEFAULT_PREFIX
-from doomtp_bot.policy.roles import GLOBAL
+from doomtp_bot.policy.roles import BUILTIN_RANKS, GLOBAL
 from doomtp_bot.runtime.preflight import MAX_CC_DEPTH
 from doomtp_bot.runtime.resolver import CustomTarget, Resolved, Resolver, Source
 from doomtp_bot.runtime.spec import CommandSpec, InputMode, LogLevel, Param
@@ -134,9 +135,13 @@ def _target(command: CustomCommand, body: Node, publication: str | None, pack: P
     )
 
 
-def _pack_id_of(ctx: ExecContext) -> str | None:
-    """The pack whose command body is running, whose internal members it may call."""
-    return ctx.publisher.pack_id if ctx.publisher is not None else None
+def _for_pack_trigger(spec: CommandSpec) -> CommandSpec:
+    """A required command as another pack's trigger runs it (ADR-0042). Nobody typed the trigger, so the rank
+    the command's own pack sets on it, up to moderator, doesn't stop it. A channel's `!perm` still does, and
+    what the body calls is still checked at the trigger's rank."""
+    if spec.min_role is None or BUILTIN_RANKS[spec.min_role] > BUILTIN_RANKS["moderator"]:
+        return spec
+    return dataclasses.replace(spec, required_role="everyone", min_role=None)
 
 
 class SystemResolver:
@@ -206,7 +211,7 @@ class SystemResolver:
     def resolve_name(self, ctx: ExecContext, name: str, personal: bool = False) -> Resolved | None:
         if not personal:
             member = self.public.get(name)
-            pack_id = _pack_id_of(ctx)
+            pack_id = ctx.calling_pack
             if member is None and pack_id is not None:
                 member = self.internal.get((pack_id, name))
             if member is not None:
@@ -271,13 +276,13 @@ async def published_specs(
 class _Key:
     name: str
     personal: bool
-    #: Set for a name inside the body of a pack's command: that pack's internal member of the name.
+    #: Set for a name a pack's command body or trigger calls: only that pack's members and requirements.
     pack_id: str | None = None
 
 
 class PreloadedResolver:
-    """Built-in first, then whatever the loader found for this expression (spec §5.1). Inside a pack
-    command's body, the pack's internal members come next, so a channel can't shadow them."""
+    """Built-in first, then whatever the loader found for this expression (spec §5.1). A pack's command
+    bodies and triggers reach the pack's own members and its requirements, and nothing else (ADR-0042)."""
 
     def __init__(self, base: Resolver, entries: dict[_Key, Resolved]) -> None:
         self.base = base
@@ -291,11 +296,7 @@ class PreloadedResolver:
             found = self.base.resolve_name(ctx, name)
             if found is not None:
                 return found
-            pack_id = _pack_id_of(ctx)
-            if pack_id is not None:
-                found = self.entries.get(_Key(name, False, pack_id))
-                if found is not None:
-                    return found
+            return self.entries.get(_Key(name, False, ctx.calling_pack))
         return self.entries.get(_Key(name, personal))
 
 
@@ -312,7 +313,7 @@ class CustomCommandLoader:
 
     async def resolver_for(self, ctx: ExecContext, node: Node, base: Resolver) -> Resolver:
         entries: dict[_Key, Resolved] = {}
-        pending = self._names(node, None)
+        pending = self._names(node, ctx.calling_pack)
         seen: set[_Key] = set()
         for _ in range(MAX_CC_DEPTH + 1):
             wanted = [key for key in pending if key not in seen]
@@ -334,27 +335,28 @@ class CustomCommandLoader:
 
     @staticmethod
     def _names(node: Node, pack_id: str | None) -> list[_Key]:
-        keys: list[_Key] = []
-        for inv in invocations(node):
-            if pack_id is not None and not inv.personal:
-                keys.append(_Key(inv.name, False, pack_id))  # the pack's own helper, if it has one
-            keys.append(_Key(inv.name, inv.personal))
-        return keys
+        return [_Key(inv.name, inv.personal, None if inv.personal else pack_id) for inv in invocations(node)]
 
     async def _lookup(self, ctx: ExecContext, key: _Key) -> Resolved | None:
         publication: Publication | None = None
         pack: Pack | None = None
         source: Source = "personal"
         command: CustomCommand | None = None
+        required = False
         if key.pack_id is not None:
             if self.packs is None:
                 return None
-            command = await self.packs.internal_member(key.pack_id, key.name)
-            if command is None:
-                return None
-            pack, source = await self.packs.by_id(key.pack_id), "publication"
-            if pack is None:
-                return None
+            source = "publication"
+            command = await self.packs.member(key.pack_id, key.name)
+            if command is not None:
+                pack = await self.packs.by_id(key.pack_id)
+                if pack is None:
+                    return None
+            else:
+                offered = await self.packs.required_commands(key.pack_id, key.name)
+                if not offered:
+                    return None
+                (command, pack), required = offered[0], True
         elif key.personal:  # `@name` addresses the invoker's own alias, skipping every publication
             command = await self._personal(ctx, key.name)
         else:
@@ -374,9 +376,12 @@ class CustomCommandLoader:
         except Exception as exc:  # a body saved by an older syntax version
             log.warning("customcmd.body_unparsable", command_id=command.id, error=repr(exc))
             return None
-        name = publication.name if publication else (command.name if pack else None)
+        name = publication.name if publication else (command.name if pack or required else None)
         target = _target(command, body, name, pack)
-        return Resolved(spec_for(key.name, command, publication, pack), custom=target, source=source)
+        spec = spec_for(key.name, command, publication, pack)
+        if required and ctx.pack_id is not None:
+            spec = _for_pack_trigger(spec)
+        return Resolved(spec, custom=target, source=source)
 
     async def _personal(self, ctx: ExecContext, alias: str) -> CustomCommand | None:
         if ctx.invoker is None:

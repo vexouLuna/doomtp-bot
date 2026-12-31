@@ -377,12 +377,15 @@ For each `Invocation` in channel C for invoker U:
 2. A public member of a **system pack** named `name` (§8). System packs resolve in every channel without
    being published, and can't be disabled or shadowed.
 3. A built-in command or built-in alias named `name` that is enabled in C.
-4. Inside the body of a command that arrived through a pack P: an **internal** member of P named `name`.
+4. Inside the body of a command that arrived through a pack P, or in one of P's triggers: a member of P
+   named `name`, internal or not, then a command named `name` that P **requires** (ADR-0042), the earliest
+   requirement first. Otherwise it fails with code **1**: steps 5 and 6 don't apply there.
 5. A publication named `name` in C with status `active`.
 6. U's personal alias `name`.
 7. Otherwise unresolved. Result code **127**.
 
-An internal pack member is reachable only through step 4, so typing its name, or calling it from a body
+The requirements are read on every run, so a command taken off the list, deleted or made internal stops at
+once. An internal pack member is reachable only through step 4, so typing its name, or calling it from a body
 outside its pack, is unresolved (127), and `help` doesn't list it. A channel publication of the same name
 doesn't shadow it inside the pack's own bodies.
 

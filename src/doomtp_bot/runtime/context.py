@@ -71,7 +71,7 @@ class Publisher:
     alias: str = ""
     version: int = 0
     publication: str | None = None  # set when running through a channel publication (vs. a personal link)
-    pack_id: str | None = None  # the pack the command was reached through, whose internal members it sees
+    pack_id: str | None = None  # the pack the command was reached through, whose members and requirements it calls
 
 
 class RunCancelled(Exception):
@@ -88,6 +88,7 @@ class ExecContext:
     variables: VariableSession
     trigger_type: str = "chat"
     trigger_id: str | None = None
+    pack_id: str | None = None  # the pack whose trigger this run is
     message_id: str | None = None
     # The message the asking one replied to, for commands that act on it (`delete`, `pin`): its
     # `message_id` and its sender's `id`, `name` and `display`.
@@ -111,6 +112,11 @@ class ExecContext:
     expr_ops: int = 0  # expression steps so far this run (ADR-0018 D8k)
     subst_depth: int = 0  # `{!...}` invocations currently open
     sent: list[str] = field(default_factory=list)  # lines a command sent itself (`mecho`), for the run log
+
+    @property
+    def calling_pack(self) -> str | None:
+        """The pack whose command body or trigger is running, whose members and requirements it may call."""
+        return self.publisher.pack_id if self.publisher is not None else self.pack_id
 
     def ensure_not_cancelled(self) -> None:
         if self.is_cancelled():

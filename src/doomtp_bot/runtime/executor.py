@@ -723,6 +723,7 @@ class Executor:
         return {
             "iso": moment.isoformat(timespec="seconds"),
             "unix": int(moment.timestamp()),
+            "unix_ms": round(moment.timestamp() * 1000),
             "date": moment.date().isoformat(),
             "time": moment.strftime("%H:%M"),
             "weekday": moment.strftime("%A"),
