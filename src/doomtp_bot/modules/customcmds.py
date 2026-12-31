@@ -18,8 +18,6 @@ from doomtp_bot.customcmds.service import (
     Publication,
     missing_grants,
 )
-from doomtp_bot.lang.ast import invocations
-from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context
 from doomtp_bot.modules._common import need, policy_of, rank, reject_filtered, user_arg
 from doomtp_bot.modules.automation import (
@@ -404,23 +402,13 @@ async def _undeclared_note(ctx: CommandContext, pack: Pack) -> str:
     refused when they run (ADR-0042)."""
     if pack.is_system:
         return ""
-    packs, runtime = _packs(ctx), service(ctx, "runtime")
-    members = await packs.members(pack.id)
-    known = {c.name for c in members} | {c.name for c, _ in await packs.required_commands(pack.id)}
-    missing: set[str] = set()
-    for member in members:
-        try:
-            body = _service(ctx).ast_for(member, ctx.channel.prefix)
-        except ParseError:  # saved under an older syntax; it doesn't run either
-            continue
-        missing |= {
-            inv.name
-            for inv in invocations(body)
-            if not inv.personal and inv.name not in known and runtime.resolver.resolve_name(ctx.exec, inv.name) is None
-        }
+    runtime: Runtime = service(ctx, "runtime")
+    missing = await _packs(ctx).undeclared_calls(
+        pack, lambda name: runtime.resolver.resolve_name(ctx.exec, name) is not None, ctx.channel.prefix
+    )
     if not missing:
         return ""
-    names = ", ".join(sorted(missing))
+    names = ", ".join(missing)
     return (
         f". ⚠ Its commands call {names}, which it doesn't have: {ctx.channel.prefix}cc pack require {pack.name} <name>"
     )

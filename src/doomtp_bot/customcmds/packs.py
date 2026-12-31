@@ -14,6 +14,9 @@ from typing import Literal
 
 from doomtp_bot.clock import now_ms
 from doomtp_bot.customcmds.service import NAME_RE, CustomCommand, CustomCommandError, CustomCommandService
+from doomtp_bot.lang.ast import invocations
+from doomtp_bot.lang.errors import ParseError
+from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.policy.roles import BROADCASTER_RANK, BUILTIN_RANKS, GLOBAL
 from doomtp_bot.storage.db import Connection, Row, fetch_all, fetch_one, transaction
 
@@ -217,6 +220,24 @@ class PackService:
         public = {c.name for c in members if not c.pack_internal}
         internal = {c.name for c in members if c.pack_internal}
         return public | ({c.name for c, _ in await self.required_commands(pack_id)} - internal), internal
+
+    async def undeclared_calls(
+        self, pack: Pack, everywhere: Callable[[str], bool], prefix: str = DEFAULT_PREFIX
+    ) -> list[str]:
+        """The commands the pack's bodies call that neither it nor its requirements have, and that don't run
+        `everywhere`: those calls are refused when they run (ADR-0042)."""
+        if pack.is_system:
+            return []
+        members = await self.members(pack.id)
+        known = {c.name for c in members} | {c.name for c, _ in await self.required_commands(pack.id)}
+        missing: set[str] = set()
+        for member in members:
+            try:
+                body = self.commands.ast_for(member, prefix)
+            except ParseError:  # saved under an older syntax; it doesn't run either
+                continue
+            missing |= {inv.name for inv in invocations(body) if not inv.personal} - known
+        return sorted(name for name in missing if not everywhere(name))
 
     async def _pack_offering(self, command: CustomCommand) -> Pack | None:
         """The pack of its owner's that offers `command`, one published everywhere first."""

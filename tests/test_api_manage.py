@@ -168,6 +168,9 @@ async def test_a_pack_lists_what_it_requires(client: httpx.AsyncClient, app: Any
     assert (await client.put(f"{base}/triggers/go", json=trigger, headers=csrf)).status_code == 200
     removed = await client.delete(f"{base}/requirements/command/loose", headers=csrf)
     assert removed.status_code == 200 and removed.json()["requires"] == []
+    await _command(client, csrf, "outer", "loose && echo done")
+    outer = await client.put(f"{base}/commands/outer", json={}, headers=csrf)
+    assert outer.json()["undeclared"] == ["loose"]
     assert (await client.delete(f"{base}/requirements/command/loose", headers=csrf)).status_code == 404
 
 

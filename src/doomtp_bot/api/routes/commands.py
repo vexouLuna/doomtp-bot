@@ -348,6 +348,8 @@ async def _pack_json(request: Request, pack: Pack) -> dict[str, Any]:
         "published": published,
         "triggers": [_pack_trigger_json(t) for t in _triggers(request).pack_triggers(pack.id)],
         "requires": [_requirement_json(r) for r in await packs.requirements(pack.id)],
+        # What its commands call that isn't in it or on that list: those calls are refused when they run.
+        "undeclared": await packs.undeclared_calls(pack, _triggers(request).everywhere),
     }
 
 
