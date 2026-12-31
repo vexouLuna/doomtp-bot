@@ -36,6 +36,7 @@ from doomtp_bot.core.links import BotBadges
 from doomtp_bot.core.outbox import Outbox, SendResult
 from doomtp_bot.core.schedule import NextStreams
 from doomtp_bot.core.streams import StreamHistory, StreamPoller, StreamStatus
+from doomtp_bot.customcmds.limits import RunLimitStore
 from doomtp_bot.customcmds.packs import PackService
 from doomtp_bot.customcmds.resolution import CustomCommandLoader, SystemResolver
 from doomtp_bot.customcmds.service import CustomCommandService
@@ -97,6 +98,7 @@ class Bot:
     access: VariableAccessPolicy
     content_filter: FilterService
     http_hosts: HostStore
+    run_limits: RunLimitStore
     customcmds: CustomCommandService
     packs: PackService
     triggers: TriggerService
@@ -187,6 +189,8 @@ class Bot:
         await self.content_filter.reload()
         self.http_hosts = HostStore(dbs.bot)  # the hosts `http get` may fetch (ADR-0020)
         await self.http_hosts.reload()
+        self.run_limits = RunLimitStore(dbs.bot)  # how much one run may do (ADR-0043)
+        await self.run_limits.reload()
         self.customcmds = CustomCommandService(
             dbs.bot, on_grants_changed=self.access.reload, filters=self.content_filter
         )
@@ -281,6 +285,7 @@ class Bot:
             chatlog_db=self.dbs.chatlog,  # logsearch reads the log through chatlog/queries.py
             chatlog_writer=self.writer,  # `http` logs each request it makes (ADR-0020)
             http_hosts=self.http_hosts,
+            run_limits=self.run_limits,
             http=HttpFetcher(self.http_hosts),  # fetches nothing until an admin allows a host
         )
         if twitch is not None:
@@ -298,6 +303,7 @@ class Bot:
             resolve_user=twitch.resolve_user if twitch else None,
             custom=CustomCommandLoader(self.customcmds, self.packs),
             services=services,
+            limits=self.run_limits.limits,
         )
         self.triggers.parser_params = self.runtime.parser_params  # expressions are checked the way they will run
         # What a pack's own trigger may call besides its pack's commands: what runs in every channel (ADR-0032).
@@ -445,6 +451,7 @@ class Bot:
                 "capabilities": self.probe,
                 "variable_store": self.store,
                 "http_hosts": self.http_hosts,
+                "run_limits": self.run_limits,
                 "bot_db": self.dbs.bot,
                 "chatlog_db": self.dbs.chatlog,
                 "api_keys": ApiKeyService(self.dbs.bot),

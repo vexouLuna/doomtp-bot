@@ -11,7 +11,19 @@ import pytest
 from fastapi.routing import APIRoute
 
 from doomtp_bot.api.keys import ApiKeyService
-from doomtp_bot.api.routes import backfill, bot, commands, data, filters, http_hosts, log, manage, triggers, variables
+from doomtp_bot.api.routes import (
+    backfill,
+    bot,
+    commands,
+    data,
+    filters,
+    http_hosts,
+    log,
+    manage,
+    run_limits,
+    triggers,
+    variables,
+)
 from doomtp_bot.api.sessions import ReadLimiter
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.roles import BROADCASTER_RANK, GLOBAL, MODERATOR_RANK
@@ -110,6 +122,8 @@ ADMIN_ONLY = {
     ("PUT", "/api/v1/http-hosts/{pattern}/secret"),
     ("DELETE", "/api/v1/http-hosts/{pattern}/secret"),
     ("PATCH", "/api/v1/http-limits"),
+    ("GET", "/api/v1/run-limits"),
+    ("PATCH", "/api/v1/run-limits"),
     ("POST", "/api/v1/channels/{login}/capabilities/probe"),
     ("GET", "/api/v1/admins"),
     ("POST", "/api/v1/admins"),
@@ -132,7 +146,7 @@ ADMIN_ONLY = {
 }
 ROUTES = [
     r
-    for m in (data, backfill, filters, triggers, variables, http_hosts, log, manage, commands, bot)
+    for m in (data, backfill, filters, triggers, variables, http_hosts, run_limits, log, manage, commands, bot)
     for r in m.router.routes
 ]
 

@@ -36,8 +36,8 @@ from doomtp_bot.lang.parser import (
 )
 from doomtp_bot.runtime.explain import explain
 from doomtp_bot.runtime.forms import FORMS
+from doomtp_bot.runtime.limits import RunLimits
 from doomtp_bot.runtime.namespaces import CONTEXT_ROOTS, RESERVED_EVERYWHERE
-from doomtp_bot.runtime.preflight import MAX_CC_DEPTH, MAX_INVOCATIONS
 from doomtp_bot.runtime.result import ErrorCode
 from doomtp_bot.runtime.spec import with_sign
 from doomtp_bot.triggers.reference import reference
@@ -166,6 +166,7 @@ async def language(request: Request) -> dict[str, Any]:
         raw_tail.update(
             {f"{c.spec.name} {sub}": at for c in runtime.registry.all() for sub, at in c.raw_tail_subcommands}
         )
+    run_limits = runtime.limits() if runtime else RunLimits()
     return {
         "syntax_version": SYNTAX_VERSION,
         "operators": list(OPERATOR_TOKENS),
@@ -185,8 +186,8 @@ async def language(request: Request) -> dict[str, Any]:
             "MAX_EXPR_CHARS": MAX_EXPR_CHARS,
             "MAX_NAME_CHARS": MAX_NAME_CHARS,
             "MAX_PLACEHOLDER_NESTING": MAX_PLACEHOLDER_NESTING,
-            "MAX_INVOCATIONS": MAX_INVOCATIONS,
-            "MAX_CC_DEPTH": MAX_CC_DEPTH,
+            "MAX_INVOCATIONS": run_limits.commands,
+            "MAX_CC_DEPTH": run_limits.nesting,
         },
     }
 

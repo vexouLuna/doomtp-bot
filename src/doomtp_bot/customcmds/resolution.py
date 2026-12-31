@@ -24,7 +24,6 @@ from doomtp_bot.lang.ast import Invocation, Node, Placeholder, Text, endings, in
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import DEFAULT_PREFIX
 from doomtp_bot.policy.roles import BUILTIN_RANKS, GLOBAL
-from doomtp_bot.runtime.preflight import MAX_CC_DEPTH
 from doomtp_bot.runtime.resolver import CustomTarget, Resolved, Resolver, Source
 from doomtp_bot.runtime.spec import CommandSpec, InputMode, LogLevel, Param
 
@@ -315,7 +314,7 @@ class CustomCommandLoader:
         entries: dict[_Key, Resolved] = {}
         pending = self._names(node, ctx.calling_pack)
         seen: set[_Key] = set()
-        for _ in range(MAX_CC_DEPTH + 1):
+        for _ in range(ctx.limits.nesting + 1):
             wanted = [key for key in pending if key not in seen]
             if not wanted:
                 break
