@@ -178,7 +178,16 @@ class Switch:
         return [group for _, group in self.cases] + ([self.default] if self.default is not None else [])
 
 
-type Node = And | Or | Pipe | Group | Store | Invocation | IfElse | Switch
+@dataclass(frozen=True, slots=True)
+class ForEach:
+    """`foreach [list] ( body )`: the body once per item, `$item` (ADR-0045). No list: the piped one."""
+
+    subject: Arg | None
+    body: Group
+    at: int = field(default=0, compare=False, repr=False)  # where it is in its text, which tells two apart
+
+
+type Node = And | Or | Pipe | Group | Store | Invocation | IfElse | Switch | ForEach
 
 
 # ── Walking ─────────────────────────────────────────────────────────────────
@@ -257,6 +266,9 @@ def invocations(node: Node) -> list[Invocation]:
             words = [subject, *(value for value, _ in cases)]
             found = [i for word in words for inv in arg_substitutions(word) for i in _with_substitutions(inv)]
             return found + [i for branch in node.branches for i in invocations(branch)]
+        case ForEach(subject, body):
+            found = [i for inv in arg_substitutions(subject or ()) for i in _with_substitutions(inv)]
+            return found + invocations(body)
     raise TypeError(f"not an AST node: {node!r}")
 
 
@@ -278,6 +290,8 @@ def endings(node: Node) -> list[Invocation | None]:
         case Switch(_, cases, default):
             found = [e for _, branch in cases for e in endings(branch)]
             return found + (endings(default) if default is not None else [None])
+        case ForEach():
+            return [None]  # a list, whatever its body returns
     raise TypeError(f"not an AST node: {node!r}")
 
 
@@ -294,6 +308,8 @@ def child_nodes(node: Node) -> tuple[Node, ...]:
             return (then,) if else_ is None else (then, else_)
         case Switch():
             return tuple(node.branches)
+        case ForEach(_, body):
+            return (body,)
     raise TypeError(f"not an AST node: {node!r}")
 
 
@@ -410,4 +426,7 @@ def to_canonical(node: Node) -> str:
             if default is not None:
                 parts.append(to_canonical(default))
             return f"Switch({', '.join(parts)})"
+        case ForEach(subject, body):
+            over = "" if subject is None else json.dumps(render_parts(subject), ensure_ascii=False) + ", "
+            return f"ForEach({over}{to_canonical(body)})"
     raise TypeError(f"not an AST node: {node!r}")

@@ -32,6 +32,7 @@ RESERVED_PACK_NAMES = frozenset(
         "help",
         "http",
         "basic",
+        "lists",
         "logsearch",
         "moderation",
         "quotes",  # the quotes module, now the bot's derived pack of that name (ADR-0019)

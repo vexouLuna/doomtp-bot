@@ -1,7 +1,7 @@
 # doomtp-bot Command Language — Specification
 
 **Version:** 2.0.0-draft · **Status:** Draft for review · **Date:** 2026-09-28 (1.2: 2026-09-28, 1.1: 2026-09-22, 1.0: 2026-09-16)
-**Syntax version:** 2.1 ([ADR-0018](adr/0018-command-language-v2-expressions-brackets-error-codes.md): expressions, brackets, `$` fields, `->`/`-->`, one code per error; 2.1, [ADR-0037](adr/0037-listed-forms-switch-results-and-format.md): multi-branch `ifelse`, `switch`)
+**Syntax version:** 2.2 ([ADR-0018](adr/0018-command-language-v2-expressions-brackets-error-codes.md): expressions, brackets, `$` fields, `->`/`-->`, one code per error; 2.1, [ADR-0037](adr/0037-listed-forms-switch-results-and-format.md): multi-branch `ifelse`, `switch`)
 **Supersedes:** [command-language-proposal.md](command-language-proposal.md) (kept for rationale)
 **Normative companions:** [namespaces.md](namespaces.md) (namespaces, types, reserved names) and [variable-access-matrix.md](variable-access-matrix.md) (variable permissions)
 **Runtime design:** [ADR-0005](adr/0005-command-pipeline-runtime.md)
@@ -220,12 +220,13 @@ expr        = logical ;
 logical     = pipeline , { WS , ( "&&" | "||" ) , WS , pipeline } ;
 pipeline    = stage , { WS , "|" , WS , stage } ;
 stage       = primary , [ WS , ( "->" | "-->" ) , WS , varref ] ;
-primary     = group | ifelse | switch | invocation ;
+primary     = group | ifelse | switch | foreach | invocation ;
 group       = "(" , WS , expr , WS , ")" ;
 ifelse      = [ prefix , [ prefix_gap ] ] , "ifelse" , WS , word , WS , group ,
               { WS , word , WS , group } , [ WS , group ] ;                         (* §8.2 *)
 switch      = [ prefix , [ prefix_gap ] ] , "switch" , WS , word ,
               WS , word , WS , group , { WS , word , WS , group } , [ WS , group ] ;   (* §8.3 *)
+foreach     = [ prefix , [ prefix_gap ] ] , "foreach" , [ WS , word ] , WS , group ;   (* §8.5 *)
 invocation  = [ prefix , [ prefix_gap ] ] , name , ( WS , expression     (* check, calc: §8.1 *)
                                                    | { WS , word } , [ raw_tail ] ) ;
 word        = chunk ;                                  (* §2.3, not an operator token *)
@@ -328,7 +329,7 @@ A line that fails any of the three conditions is parsed as usual. `!100` alone i
 The parser MUST produce this AST. It is the stable contract with the runtime, and later syntax versions MUST map onto it or extend it.
 
 ```python
-Node = And | Or | Pipe | Group | Store | IfElse | Switch | Invocation
+Node = And | Or | Pipe | Group | Store | IfElse | Switch | ForEach | Invocation
 
 And(left: Node, right: Node)
 Or(left: Node, right: Node)
@@ -337,6 +338,7 @@ Group(inner: Node)
 Store(inner: Node, target: VarRef, append: bool)
 IfElse(cond: Arg, then: Group, else_: Group | None)   # more conditions nest: else_ = Group(IfElse(…))
 Switch(subject: Arg, cases: list[(value: Arg, branch: Group)], default: Group | None)
+ForEach(subject: Arg | None, body: Group)             # no subject: the piped list
 Invocation(index: int,               # 1-based, pre-order source order within the scope (§6.4);
                                      # -1, -2, … for a {!…} substitution
            name: str, personal: bool,
@@ -361,7 +363,7 @@ Subst(inv: Invocation)               # {!cmd args}
 
 A variable read inside an expression is a `VarRef` with an empty path, followed by `Index` nodes: `{channel.stats[kills]}` is `Index(VarRef(channel, stats), Lit("kills"))`. A unary `-` applied to a number literal is folded into the literal.
 
-Each AST MUST record `syntax_version = "2.1"`. Custom command versions (ADR-0009), triggers and callbacks MUST store the syntax version they were parsed with (§11).
+Each AST MUST record `syntax_version = "2.2"`. Custom command versions (ADR-0009), triggers and callbacks MUST store the syntax version they were parsed with (§11).
 
 ---
 
@@ -442,7 +444,7 @@ Value  := null | bool | int (64-bit) | float (IEEE-754 double) | str | list[Valu
 ```
 
 - `code = 0` means success. Any other value means failure.
-- The serialized size of `data` MUST NOT exceed `MAX_DATA_BYTES (4096)`. Larger data yields code 231 (`E_DATA_TOO_LARGE`).
+- The serialized size of `data` MUST NOT exceed `MAX_DATA_BYTES (65536)`. Larger data yields code 231 (`E_DATA_TOO_LARGE`).
 - On a runtime or preflight failure with a named error, `data` is a map carrying that name: `{"error": "E_…", …}` (§5.2).
 - `message` MUST NOT exceed `MAX_MESSAGE_CHARS (2000)` and is truncated with `…`.
 
@@ -492,6 +494,7 @@ Each block leaves gaps for related errors, and the rest of 100–1023 is free fo
 | `Store(E, target, append)` | `r = eval(E, prev)`. If `r.code = 0`, evaluate the target's bracket keys with `_` = r and buffer the write (§6.5). Return `r` unchanged, or the write's error. |
 | `IfElse(C, T, E)` | Expand the condition `C` like an argument with `_` = prev. If it is missing, or its expansion fails, return that failure and run neither branch. If it holds (§7.8), return `eval(T, prev)`; otherwise return `eval(E, prev)`, or `Result(0, null, null)` when there is no `E`. The chosen branch receives this node's stdin. |
 | `Switch(S, cases, D)` | Expand the subject `S` like an argument with `_` = prev, then each case value in order, stopping at the first equal to it by the rule of `==` (§7.8): numbers as numbers, so `1` matches `1.0`, anything else as text, case-sensitively. If the subject or a case value expanded before the match is missing, or its expansion fails, return that failure and run no branch. Return `eval(branch, prev)` for the matching case; with none, `eval(D, prev)`, or `Result(0, null, null)` when there is no `D`. The chosen branch receives this node's stdin. |
+| `ForEach(S, B)` | Take the list from `S`, expanded like an argument with `_` = prev, or from stdin when there is no `S`. If the expansion fails, return that failure; if it isn't a list or map, 232 (`E_TYPE`). If the run would hold more than `MAX_INVOCATIONS`, fail with `E_TOO_MANY`, before any item. Then for each item, in order, `r = eval(B, item)` with stdin = null and `$item` set; if `r.code ≠ 0`, return `r`. Return the list of each `r`'s `data` (its `message` when it has none; nothing when it has neither), with the messages joined by `, `. |
 
 - **Pipe vs. and:** both stop on failure and both expose the left result as `_`. Only a pipe *also* delivers it as `stdin` to the command. Commands that accept input act on `stdin` without placeholders (e.g. `!upper`).
 - **Pipe stdin into a group:** `L | ( A && B )` delivers stdin to the **first invocation evaluated** inside the group, which is `A`.
@@ -587,6 +590,7 @@ The authoritative list is [namespaces.md](namespaces.md) §1–§5. Roots in 2.0
 | Root | Line | Body | Trigger | Listener | Callback |
 |------|------|------|---------|----------|----------|
 | `_`, `_N` | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `$item` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` |
 | `arg`, `args` | — | ✔ | ✔ (event input text as arguments) | — | — |
 | `$chatter.*`, `chatter.*` | ✔ | ✔ | ✔ (event user, if any) | ✔ | ✔ |
 | `$channel.*`, `channel.*`, `channel.chatter.*` | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -739,7 +743,7 @@ The operator commands read each argument like a literal: a number, `true`/`false
 
 - A missing condition fails with 230 and runs neither branch, like `check`. Choose a default with `??`: `{channel.deaths ?? 0}`.
 - The branches are groups and hold whole expressions, including stores and nested `ifelse`. The parentheses may be glued to the words inside: `(echo a)` works like `( echo a )` (§2.3).
-- Anything after the else branch is `E_EXPR_SYNTAX`, hint `ifelse and switch end after their last ( … ) branch`. So is a condition with no branch after it.
+- Anything after the else branch is `E_EXPR_SYNTAX`, hint `ifelse, switch and foreach end after their last ( … ) branch`. So is a condition with no branch after it.
 - Without an else branch, a false condition gives success with no output.
 - A command in a branch is refused only if its branch is chosen (§6.3), which is what lets the condition guard a command not everyone may run.
 
@@ -752,9 +756,46 @@ The operator commands read each argument like a literal: a number, `true`/`false
 - A missing value, or a missing case value reached before a match, fails with 230 and runs no branch.
 - `switch` with no case is `E_EXPR_SYNTAX`, and so is a case value with no branch after it.
 - Branches are groups, glued or spaced, as in `ifelse`. Preflight checks every branch, and a command in one is refused only if its branch is chosen. For `MAX_INVOCATIONS` a `switch` counts as its largest branch, as an `ifelse` does.
-- `ifelse`, `switch` and the operators are listed beside the commands (`/api/v1/commands` with `kind: "form"`, `!help switch`), and no custom command may be named `ifelse` or `switch`.
+- `ifelse`, `switch` and the operators are listed beside the commands (`/api/v1/commands` with `kind: "form"`, `!help switch`), and no custom command may be named `ifelse`, `switch` or `foreach`.
+
+### 8.4 List commands
+
+In the `lists` module (ADR-0044), with the same rules as the sentinels: always on, no cooldown, role `everyone`, counted toward `MAX_INVOCATIONS`. They return a new list and never change the one they are given.
+
+| Command | Arguments | Data |
+|---------|-----------|------|
+| `sort` | `[list] [asc\|desc] [by expression]` | the items in order; the direction may also come last |
+| `max`, `min` | `[list] [by expression]`, or numbers | the item; the first of equal ones. Nothing to pick from is 254 (`E_EMPTY`) |
+| `sum`, `avg` | `[list]`, or numbers | the number; an item that isn't one is 232 (`E_TYPE`) |
+| `take` | `[list] count` | the first `count` items, or the last ones for a negative count |
+| `where` | `[list] expression` | the items it is true for (§7.8); one it has no value for is left out |
+| `each` | `[list] expression` | what it gives for each item; an item it has no value for is 230 (`E_MISSING_VALUE`) |
+| `reverse`, `shuffle`, `unique` | `[list]` | the items |
+| `union`, `intersect`, `difference`, `symdiff` | `left right`, two lists | the items, each once, in the order they came |
+| `merge` | `left right [add\|max\|min\|keep\|replace]`, two maps | the keys of both. For a key in both: the right value (`replace`, the default), the left (`keep`), their sum, or the bigger or smaller. `add`, `max` and `min` go into maps inside maps |
+| `split` | `text [separator]` | the pieces, trimmed, without empty ones; cut at spaces when there is no separator |
+| `jointext` | `[list] [separator]` | the text; `, ` when there is no separator |
+
+- **The list** may be typed as JSON, or left out when the result before the pipe holds one: `sort {channel.points} desc | take 3`. For the set commands and `merge` a single one is the right one and the piped one is the left. A bare `{_}` or `{_N}` argument gives these commands (and `foreach`) the result's list or map, not its message.
+- **A map that may not exist yet** is `{channel.alltime ?? []}`: `[]` is an empty map to `merge`, and a list of entries is the map it came from.
+- **A map** counts as its entries, `{key, value}`, in `sort`, `max`, `min`, `where`, `each`, `take`, `reverse`, `shuffle`, `unique` and `jointext`. `sort`, `max`, `min`, `sum` and `avg` go by the values. A list of such entries counts as the map it came from, so `where {channel.points} _[value] > 10 | sort` works.
+- **Order:** numbers, numeric text included, by size; then text by the alphabet, ignoring case. Items with a null, empty or missing value come last in either direction, and `max` and `min` skip them. Equal items keep their order. Lists and maps have no order (232) without `by`.
+- **Sameness** is `==` (§7.8): `1`, `1.0` and the text `1` are one item.
+- **Expressions.** `by`, `where` and `each` take an expression as `calc` does, without braces, and evaluate it once per item with `_` as that item: `by _[wins] / _[games]`, or `by _[key]` for a map. Quote it as a whole if it holds a lone `(`, `|` or another operator token. Placeholders in it are expanded to text first, as in any argument, so text goes in quotes: `where {channel.names} _ == "{arg.1}"`. A variable is read without braces: `_ in channel.friends`. `arg` and `_N` without braces are 222. It may not run a command (`{!…}`, 201), it counts toward `MAX_EXPR_OPS`, and `by` fails with 230 if no item has a value for it.
 
 ---
+
+### 8.5 `foreach`
+
+`foreach [list] ( body … )` is a special form like `ifelse` (ADR-0045): no permission, cooldown or index of its own. `foreach {channel.points} ( echo {$item[key]} has {$item[value]} )`. Evaluation is in §6.3.
+
+- **The item** is `{$item}`, anywhere in the body, store targets included: `-> channel.seen[$item]`. A map's items are `{key, value}`. At the start of the body `_` is the item too, until a command has run. Without its `$`, `[item]` is the literal key `item`.
+- `$item` outside a `foreach` is 222 (`E_BAD_REFERENCE`), as it is in the body of a custom command the loop calls: pass it as an argument. In a loop inside a loop it is the inner one's.
+- **The list** may be piped in: `sort {channel.points} desc | take 3 | foreach ( … )`.
+- **The result** is the list of what each turn returned, and its message is their messages joined by `, `. An empty list gives success with no output.
+- **It stops at the first item that fails,** with that failure. End the body in `|| true` to go on.
+- **Limits:** every turn counts toward `MAX_INVOCATIONS`, a branch or a custom command as preflight counts it. A list too long for that is refused before the first item runs; a loop inside a loop is counted when it is reached, so it can end the outer one partway. The timeouts and `MAX_EXPR_OPS` cover the whole loop, and a command on cooldown fails its turn as it would anywhere.
+- `_N` inside the body never reads the turn before.
 
 ## 9. `!explain`
 
@@ -788,7 +829,7 @@ With `--run`, it also evaluates the expression with a **discarded** write buffer
 | `MAX_CC_DEPTH` | 6; a bot admin sets 1–12 (ADR-0043) | §5 |
 | `STAGE_TIMEOUT` | 3 s | §6.3 |
 | `EXPR_TIMEOUT` | 6 s | §6.3 |
-| `MAX_DATA_BYTES` | 4096 | §6.1 |
+| `MAX_DATA_BYTES` | 65536 | §6.1 |
 | `MAX_MESSAGE_CHARS` | 2000 | §6.1 |
 | `MAX_CHAT_MESSAGES` | 2 (500 chars each) | §6.6 |
 | Items per list | 100 default per owner, 10,000 at most | ADR-0019 |
@@ -800,13 +841,14 @@ With `--run`, it also evaluates the expression with a **discarded** write buffer
 
 ## 11. Versioning
 
-- This document is **syntax version 2.1**. Changes that alter how existing valid input parses or evaluates require a **major** version change. Additions that only make previously invalid input valid (e.g. un-reserving `;`) are **minor** version changes.
+- This document is **syntax version 2.2**. Changes that alter how existing valid input parses or evaluates require a **major** version change. Additions that only make previously invalid input valid (e.g. un-reserving `;`) are **minor** version changes.
 - The syntax version covers the grammar and how a body parses. Document 1.1 moved cooldowns from preflight to runtime (§5.2) — a change in *policy outcome*, which 1.0 declared in advance as a minor change (Appendix B item 4). The grammar and every parse are unchanged, so `syntax_version` stays `"1.0"` and no stored body needs migrating.
 - Document 1.2 gave every named runtime error its own code (§6.2, ADR-0018) where they were all code 2, and made `>>` fail on a full list instead of dropping the oldest item. Again the grammar and every parse are unchanged, so `syntax_version` stays `"1.0"`. A stored body that tests for code 2 after one of these errors now sees the new code.
 - Stored bodies keep the syntax version they were parsed with. When the major version changes, the implementation MUST either keep a parser for the old version or migrate bodies automatically.
 - **2.0** (ADR-0018) changes how existing input parses: `>`/`>>` became `->`/`-->`, `{N}` became `{_N}`, the bot's fields took a `$`, reads into values use `[ ]`, and placeholders hold expressions. The implementation keeps only the 2.0 parser. Every stored 1.0 body (custom command versions, triggers, callbacks) was rewritten to 2.0 by `scripts/migrate_v2.py`, which checked each rewrite parsed and marked it `"2.0"`. The script and its `lang/migrate.py` were removed once every deployment had run it (2026-10-23); git history has them. Stored rows still carry `syntax_version`, so a future change can find what it has to rewrite. The script also listed what no rewrite could decide: bodies that read a result's `.code` (a missing placeholder is now 230, not 2), and custom commands whose names 2.0 took (`check`, `calc`, `ifelse`, the operator commands, and names made only of digits). The rewrite changed the stored version in place rather than adding a custom command version, because it didn't change what the command does.
 - **2.0, 2026-10-23:** glued `ifelse` branches (§2.3), and words after the else branch are `E_EXPR_SYNTAX` instead of an internal error. Both only make input that used to fail parse, so `syntax_version` stays `"2.0"` and nothing stored changes.
 - **2.1, 2026-10-24** (ADR-0037): more conditions in `ifelse` (§8.2), and the `switch` form (§8.3). Both only make input that used to fail parse valid, so this is a minor version: bodies saved from now on record `"2.1"`, and stored `"2.0"` bodies parse and run unchanged, so nothing is rewritten. A custom command named `switch` could be called before and can't now, so `switch` and `ifelse` are refused as names.
+- **2.2, 2026-12-31** (ADR-0045): the `foreach` form (§8.5) and `$item`. A minor version, as 2.1 was: stored bodies parse and run unchanged. `foreach` is refused as a name.
 - Deferred features are tracked in language proposal §6: the `?` suffix, and `;` behavior.
 
 ---
@@ -971,6 +1013,7 @@ Primary         <- Group
                  / &OperatorToken %E_UNEXPECTED_OPERATOR
                  / IfElse
                  / Switch
+                 / ForEach
                  / Invocation
 
 IfElse          <- CmdPrefix? 'ifelse' Boundary IfCond IfThen (WS IfMore)* (WS Branch)?
@@ -989,6 +1032,12 @@ Case            <- WS !Branch !OperatorToken Word CaseThen
 CaseThen        <- WS Branch
                  / _ EOF %E_MISSING_OPERAND
                  / %E_EXPR_SYNTAX                       # hint: switch needs ( a command ) after each case
+ForEach         <- CmdPrefix? 'foreach' Boundary (WS !Branch ForEachList)? ForEachBody
+ForEachList     <- !OperatorToken Word
+                 / %E_EXPR_SYNTAX                       # hint: foreach needs a list, then ( a command )
+ForEachBody     <- WS Branch
+                 / _ EOF %E_MISSING_OPERAND
+                 / %E_EXPR_SYNTAX                       # hint: foreach needs ( a command ) after its list
 Branch          <- Group / TightGroup
 TightGroup      <- '(' !WSChar Expr _ (TightClose / Close)   # §2.3: `(echo a)`
                  / '(' Expr _ EOF %E_UNBALANCED_GROUP
@@ -1251,10 +1300,11 @@ This is a simplified W3C-style EBNF (XML spec notation) for **railroad diagrams*
 Line        ::= Prefix Gap? ( Expr | Expression )
 Expr        ::= Pipeline ( ( '&&' | '||' ) Pipeline )*
 Pipeline    ::= Stage ( '|' Stage )*
-Stage       ::= ( Group | IfElse | Switch | Invocation ) ( ( '->' | '-->' ) VarRef )?
+Stage       ::= ( Group | IfElse | Switch | ForEach | Invocation ) ( ( '->' | '-->' ) VarRef )?
 Group       ::= '(' Expr ')'
 IfElse      ::= Prefix? 'ifelse' Argument Group ( Argument Group )* Group?
 Switch      ::= Prefix? 'switch' Argument ( Argument Group )+ Group?
+ForEach     ::= Prefix? 'foreach' Argument? Group
 Invocation  ::= Prefix? Gap? '@'? Name Argument*
               | Prefix? Gap? ( 'check' | 'calc' ) Expression
 Argument    ::= ( Text | Quoted | Escape | Placeholder )+
@@ -1274,6 +1324,7 @@ Accessor    ::= 'len' | 'keys' | 'values' | 'template' | 'human' | Type
 Key         ::= Identifier | Expression
 Atom        ::= Number | String | 'true' | 'false' | '(' Expression ')' | Placeholder | Reference
 Reference   ::= '$' BotRoot '.' Identifier
+              | '$item'
               | '_' Digits? ( '.' ( 'code' | 'message' | 'data' ) )?
               | 'arg' '.' ( Digits ( '+' | '+raw' )? | Identifier )
               | 'args'

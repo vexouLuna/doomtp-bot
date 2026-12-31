@@ -22,6 +22,7 @@ from doomtp_bot.lang.ast import (
     Binary,
     Compare,
     Expr,
+    ForEach,
     Group,
     IfElse,
     Index,
@@ -40,6 +41,7 @@ from doomtp_bot.lang.ast import (
     Text,
     Unary,
     VarRef,
+    invocations,
     render_expr,
     render_placeholder,
 )
@@ -61,11 +63,15 @@ from doomtp_bot.runtime.values import (
     MISSING,
     ConversionError,
     Keyed,
+    Shown,
+    collection,
     convert,
     descend,
+    entries,
     is_missing,
     render,
     result_value,
+    show_item,
 )
 from doomtp_bot.runtime.variables import VariableError, WriteOp, key_for
 
@@ -196,10 +202,13 @@ class Scope:
         resolved: dict[int, Resolved],
         args: ScopeArgs | None = None,
         bodies: dict[str, dict[int, Resolved]] | None = None,
+        command_id: str = "",
     ) -> None:
         self.resolved = resolved
         self.args = args or ScopeArgs()
         self.bodies = bodies or {}  # resolutions inside each custom command body, by command id
+        self.command_id = command_id  # whose body this is; "" for a line
+        self.item: Any = MISSING  # `$item`, inside a `foreach`
         self.results: dict[int, Result] = {}
         self.executed: list[int] = []
 
@@ -253,6 +262,8 @@ class Executor:
                 if picked is None:
                     return Result.success()
                 return await self._eval(picked, ctx, scope, prev, stdin)
+            case ForEach():
+                return await self._for_each(node, ctx, scope, prev, stdin)
             case Store(inner, target, append):
                 r = await self._eval(inner, ctx, scope, prev, stdin)
                 if not r.ok:
@@ -270,6 +281,50 @@ class Executor:
                     return exc.result()
                 return r
         raise TypeError(f"not an AST node: {node!r}")
+
+    async def _for_each(
+        self, node: ForEach, ctx: ExecContext, scope: Scope, prev: Result | None, stdin: Result | None
+    ) -> Result:
+        """The body once per item, stopping at the first that fails (ADR-0045)."""
+        try:
+            given = stdin.data if node.subject is None and stdin is not None else None
+            if node.subject is not None:
+                given = await self.argument(node.subject, ctx, scope, prev)
+        except (MissingValue, ExprError, SubstFailed) as exc:
+            return expression_failure(exc)
+        found = collection(given)
+        if found is None:
+            return error_result("E_TYPE", "foreach needs a list or map")
+        items = entries(found)
+        # Preflight counted the body once. The rest is refused as a whole, before the first item has acted.
+        cost = ctx.loops[scope.command_id, node.at]
+        total = ctx.commands + max(len(items) - 1, 0) * cost
+        if total > ctx.limits.commands:
+            limit = ctx.limits.commands
+            problem = f"foreach over {len(items)} items takes {total} commands (max {limit})"
+            return error_result("E_TOO_MANY", problem, max=limit)
+        ctx.commands = total
+        inside = [inv.index for inv in invocations(node.body)]
+        outer, data, said = scope.item, list[Any](), list[str]()
+        try:
+            for item in items:
+                ctx.ensure_not_cancelled()
+                for index in inside:  # `{_N}` never reads what the item before this one left
+                    scope.results.pop(index, None)
+                scope.item = item
+                result = await self._eval(node.body, ctx, scope, Result.success(show_item(item), item), None)
+                if not result.ok:
+                    return result
+                if result.data is not None or result.message is not None:
+                    data.append(result.message if result.data is None else result.data)
+                if result.message:
+                    said.append(result.message)
+        finally:
+            scope.item = outer
+        done = Result.success(", ".join(said), data)
+        if done.data_size() > MAX_DATA_BYTES:
+            return error_result("E_DATA_TOO_LARGE", "foreach produced too much data")
+        return done
 
     async def _invoke(
         self, inv: Invocation, ctx: ExecContext, scope: Scope, prev: Result | None, stdin: Result | None
@@ -370,7 +425,7 @@ class Executor:
         """
         target = resolved.custom
         assert target is not None
-        body_scope = Scope(scope.bodies.get(target.command_id, {}), args, scope.bodies)
+        body_scope = Scope(scope.bodies.get(target.command_id, {}), args, scope.bodies, target.command_id)
         publisher, context = ctx.publisher, ctx.context
         ctx.publisher, ctx.context = target.publisher(inv.name), Context.BODY
         try:
@@ -438,6 +493,15 @@ class Executor:
             value = await self.placeholder_value(ph, ctx, scope, prev)
             if expanded is not None:
                 expanded[ph.span] = render(value)
+            if (
+                isinstance(ph.expr, Ref)
+                and ph.expr.root.startswith("_")
+                and not ph.expr.path
+                and isinstance(value, str)
+            ):
+                result = self.result_ref(ph.expr.root, scope, prev)
+                if result is not None and isinstance(result.data, (list, dict)):
+                    return Shown(value, result.data)
             return value
         if _is_keyed(arg):  # `key={…}`: text, but `result` keeps the value (ADR-0037)
             key: Text = arg[0]  # type: ignore[assignment]
@@ -613,6 +677,8 @@ class Executor:
             return MISSING if result is None else result_value(result, path)
         if root == "$channel" and path[:1] == ("next_stream",):
             return descend(await self.next_stream(ctx), path[1:])
+        if root == "$item":
+            return scope.item
         if root.startswith("$"):
             fields = self.bot_fields(ctx, root[1:])
             return MISSING if fields is None else descend(fields, path)

@@ -112,6 +112,9 @@ class ExecContext:
     clock: Callable[[], float] = time.time
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     expr_ops: int = 0  # expression steps so far this run (ADR-0018 D8k)
+    commands: int = 0  # counted by preflight, plus what each `foreach` repeats (ADR-0045)
+    loops: dict[tuple[str, int], int] = field(default_factory=dict)  # what one turn of each `foreach` counts
+    in_loop: bool = False  # preflight only: `$item` can be read here
     subst_depth: int = 0  # `{!...}` invocations currently open
     sent: list[str] = field(default_factory=list)  # lines a command sent itself (`mecho`), for the run log
 

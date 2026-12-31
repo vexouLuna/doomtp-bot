@@ -23,6 +23,7 @@ from doomtp_bot.lang.ast import (
     Binary,
     Compare,
     Expr,
+    ForEach,
     Group,
     IfElse,
     Index,
@@ -65,7 +66,7 @@ BOT_FIELDS: dict[str, frozenset[str]] = {
 }
 # Roots a placeholder may start with, besides variables and `_`/`_N` (spec §2.7).
 REGISTERED_ROOTS = frozenset(
-    {"$" + root for root in BOT_FIELDS} | {"arg", "args", "cmd", "event", "match", "cooldown", "denied", "run"}
+    {"$" + root for root in BOT_FIELDS} | {"$item", "arg", "args", "cmd", "event", "match", "cooldown", "denied", "run"}
 )
 # Roots whose dots walk a structure the bot defines, as deep as it goes.
 PATH_ROOTS = frozenset({"event", "match", "cooldown", "denied", "run", "cmd"})
@@ -274,6 +275,24 @@ def parse_var_ref(text: str, params: ParserParams | None = None) -> VarRef:
     return ref
 
 
+def parse_expression(text: str) -> Expr:
+    """An expression a command evaluates itself, once per item (`sort … by <expression>`, ADR-0044).
+
+    Nothing checked it in preflight, so like a template it only reads: `{!…}` is refused.
+    """
+    if len(text) > MAX_EXPR_CHARS:
+        raise ParseError(ParseErrorCode.TOO_LONG, MAX_EXPR_CHARS)
+    parser = _Parser(text, ParserParams())
+    parser.opt_ws()
+    expr = parser.expression()
+    parser.opt_ws()
+    if expr is None or not parser.eof():
+        raise ParseError(ParseErrorCode.EXPR_SYNTAX, parser.pos, hint=f"can't read the expression {text}")
+    if any(isinstance(e, Subst) for e in walk_expr(expr)):
+        raise ParseError(ParseErrorCode.BAD_PLACEHOLDER, 0, hint="it can't run {!…}")
+    return expr
+
+
 def parse_template(text: str, params: ParserParams | None = None) -> tuple[Part, ...]:
     """A stored template for `:template` (ADR-0019): text with placeholders, one level deep.
 
@@ -438,8 +457,10 @@ class _Parser:
             return self._error(ParseErrorCode.RESERVED_OPERATOR)
         if op is not None:
             return self._error(ParseErrorCode.UNEXPECTED_OPERATOR, op=op)
-        # Only an ifelse or a switch leaves words behind: an invocation reads every word up to an operator.
-        return self._error(ParseErrorCode.EXPR_SYNTAX, hint="ifelse and switch end after their last ( … ) branch")
+        # Only a form leaves words behind: an invocation reads every word up to an operator.
+        return self._error(
+            ParseErrorCode.EXPR_SYNTAX, hint="ifelse, switch and foreach end after their last ( … ) branch"
+        )
 
     def require_operand(self, op: str) -> None:
         """`_ EOF %E_MISSING_OPERAND`: skip spaces, and fail if the line ends where an operand must follow."""
@@ -510,13 +531,13 @@ class _Parser:
         return target
 
     def primary(self) -> Node:
-        """Primary <- Group / &Reserved %RESERVED / &OperatorToken %UNEXPECTED / IfElse / Switch / Invocation"""
+        """Primary <- Group / &Reserved %RESERVED / &OperatorToken %UNEXPECTED / IfElse / Switch / ForEach / Invocation"""
         op = self.operator_at(self.pos)
         if op == "(":
             return self.group()
         if op is not None:
             raise self._operator_error(op)
-        form = self.if_else() or self.switch()
+        form = self.if_else() or self.switch() or self.for_each()
         if form is not None:
             return form
         return self.invocation()
@@ -616,6 +637,23 @@ class _Parser:
         if not cases:
             raise self._error(ParseErrorCode.EXPR_SYNTAX, hint="switch needs a case: a value, then ( a command )")
         return Switch(subject, tuple(cases), default)
+
+    def for_each(self) -> ForEach | None:
+        """ForEach <- CmdPrefix? 'foreach' (WS Word)? WS Branch    (ADR-0045)"""
+        at = self.pos
+        if not self.form_keyword("foreach"):
+            return None
+        subject: Arg | None = None
+        body = self.branch()
+        if body is None:
+            if self.operator_at(self.pos) is not None:
+                raise self._error(ParseErrorCode.EXPR_SYNTAX, hint="foreach needs a list, then ( a command )")
+            subject = self.word()
+            self.require_operand("foreach")
+            body = self.branch()
+        if body is None:
+            raise self._error(ParseErrorCode.EXPR_SYNTAX, hint="foreach needs ( a command ) after its list")
+        return ForEach(subject, body, at)
 
     def branch(self) -> Group | None:
         """Branch <- Group / TightGroup    (a branch must be a group, so a glued `(` opens one too)"""
@@ -1235,7 +1273,7 @@ class _Parser:
         return segments
 
     def ref(self) -> Expr | None:
-        """Ref <- '$' BotRoot '.' Field / ResultRef / 'arg' '.' ArgSeg / 'args' / PathRoot Path / VarRef"""
+        """Ref <- '$item' / '$' BotRoot '.' Field / ResultRef / 'arg' '.' ArgSeg / 'args' / PathRoot Path / VarRef"""
         start = self.pos
         dollar = self.s.startswith("$", start)
         if dollar:
@@ -1244,6 +1282,10 @@ class _Parser:
         if not dollar and root in _KEYWORDS:
             self.pos = start
             return None
+        if dollar and root == "item":  # a value, not a set of fields: `$item[key]`
+            if self.s.startswith(".", self.pos):
+                raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start, hint="read inside it with [ ]: {$item[key]}")
+            return Ref("$item")
         if dollar:
             if root not in BOT_FIELDS or "$" + root not in self.params.registered_roots:
                 raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start)
@@ -1408,6 +1450,8 @@ def _number_invocations(node: Node) -> Node:
             case Switch(subject, cases, default):
                 numbered = tuple((value, Group(visit(group.inner))) for value, group in cases)
                 return Switch(subject, numbered, Group(visit(default.inner)) if default is not None else None)
+            case ForEach(subject, body, at):
+                return ForEach(subject, Group(visit(body.inner)), at)
         raise TypeError(f"not an AST node: {n!r}")
 
     return visit(node)

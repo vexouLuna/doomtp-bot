@@ -28,7 +28,8 @@ if TYPE_CHECKING:
     from doomtp_bot.customcmds.service import CustomCommandService
 
 MODULE = "help"
-HIDDEN_MODULES = frozenset({"core", "http"})  # http: only admins' commands can call it
+# core and lists are for use inside commands; http: only admins' commands can call it
+HIDDEN_MODULES = frozenset({"core", "http", "lists"})
 
 
 def site_root(ctx: CommandContext) -> str | None:
