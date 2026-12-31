@@ -115,7 +115,7 @@ async def _evaluate(ctx: CommandContext, items: list[Any], text: str) -> list[An
         raise CommandError(f"{text}: {exc.hint or exc}", ErrorCode[exc.code.value]) from exc
     for ref in refs_in(expr):
         if (
-            ref.root in ("arg", "args", "$item") or ref.root[1:].isdigit()
+            ref.root in ("arg", "args", "$item", "$itemnumber") or ref.root[1:].isdigit()
         ):  # the caller's, which only its own text can read
             name = render_expr(ref)
             raise CommandError(

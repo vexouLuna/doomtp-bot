@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import random
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from doomtp_bot.modules.services import services
 from doomtp_bot.runtime.context import Args, CommandContext
 from doomtp_bot.runtime.registry import Command, command
-from doomtp_bot.runtime.result import Code, CommandError, ErrorCode, Result, Value
+from doomtp_bot.runtime.result import Code, CommandError, ErrorCode, Result
 from doomtp_bot.runtime.spec import CommandSpec, Cooldown, Example, Param
-from doomtp_bot.runtime.values import ConversionError, convert, render
+from doomtp_bot.runtime.values import ConversionError, collection, convert, render
 
 MODULE = "basic"
 
@@ -52,26 +51,18 @@ async def random_cmd(ctx: CommandContext, args: Args, stdin: Result | None) -> R
     try:
         bounds = await convert(arg, "range")
     except ConversionError:
-        pool = arg if isinstance(arg, (list, dict)) else _collection(arg)
+        pool = collection(arg)
+        if pool is None:
+            raise CommandError("range: expected a range like 1-100, or a list or map") from None
     else:
         value = rng.randint(bounds["lo"], bounds["hi"])
         return Result.success(str(value), value)
     if not pool:
         raise CommandError("nothing to pick from: it's empty", ErrorCode.E_EMPTY, {"error": "E_EMPTY"})
-    key: int | str = rng.choice(list(pool) if isinstance(pool, dict) else range(len(pool)))
+    keys: Sequence[int | str] = list(pool) if isinstance(pool, dict) else range(len(pool))
+    key = rng.choice(keys)
     item = pool[key]  # type: ignore[index]
     return Result.success(render(item), {"key": key, "value": item})
-
-
-def _collection(arg: Value) -> list[Value] | dict[str, Value]:
-    """A list or map typed as JSON text."""
-    try:
-        pool = json.loads(arg) if isinstance(arg, str) else None
-    except ValueError:
-        pool = None
-    if not isinstance(pool, (list, dict)):
-        raise CommandError("range: expected a range like 1-100, or a list or map")
-    return pool
 
 
 def seeded(seed: str) -> random.Random:

@@ -113,9 +113,9 @@ def check_expr(expr: Expr, index: int, ctx: ExecContext) -> tuple[str, str] | No
             return f"{{{root}}} is not available here", reference
         if root.startswith("_") and root != "_" and int(root[1:]) >= index:
             return f"{reference} refers to a command that runs later", reference
-        if root == "$item":
+        if root in ("$item", "$itemnumber"):
             if not ctx.in_loop:
-                return "{$item} is only there inside foreach ( … )", reference
+                return f"{{{root}}} is only there inside foreach ( … )", reference
             continue
         if root.startswith("$") and not bot_field_known(root, ref.path[0]):
             return f"{root} has no field {ref.path[0]}", reference

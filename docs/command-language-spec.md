@@ -590,7 +590,7 @@ The authoritative list is [namespaces.md](namespaces.md) §1–§5. Roots in 2.0
 | Root | Line | Body | Trigger | Listener | Callback |
 |------|------|------|---------|----------|----------|
 | `_`, `_N` | ✔ | ✔ | ✔ | ✔ | ✔ |
-| `$item` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` |
+| `$item`, `$itemnumber` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` | inside `foreach` |
 | `arg`, `args` | — | ✔ | ✔ (event input text as arguments) | — | — |
 | `$chatter.*`, `chatter.*` | ✔ | ✔ | ✔ (event user, if any) | ✔ | ✔ |
 | `$channel.*`, `channel.*`, `channel.chatter.*` | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -778,7 +778,7 @@ In the `lists` module (ADR-0044), with the same rules as the sentinels: always o
 | `split` | `text [separator]` | the pieces, trimmed, without empty ones; cut at spaces when there is no separator |
 | `jointext` | `[list] [separator]` | the text; `, ` when there is no separator |
 
-- **The list** may be typed as JSON, or left out when the result before the pipe holds one: `sort {channel.points} desc | take 3`. For the set commands and `merge` a single one is the right one and the piped one is the left. A bare `{_}` or `{_N}` argument gives these commands (and `foreach`) the result's list or map, not its message.
+- **The list** may be typed as JSON, or left out when the result before the pipe holds one: `sort {channel.points} desc | take 3`. For the set commands and `merge` a single one is the right one and the piped one is the left. A bare `{_}` or `{_N}` argument gives these commands (and `foreach`, and any `list`, `map` or `any` parameter) the result's list or map, not its message, and an empty one is not missing.
 - **A map that may not exist yet** is `{channel.alltime ?? []}`: `[]` is an empty map to `merge`, and a list of entries is the map it came from.
 - **A map** counts as its entries, `{key, value}`, in `sort`, `max`, `min`, `where`, `each`, `take`, `reverse`, `shuffle`, `unique` and `jointext`. `sort`, `max`, `min`, `sum` and `avg` go by the values. A list of such entries counts as the map it came from, so `where {channel.points} _[value] > 10 | sort` works.
 - **Order:** numbers, numeric text included, by size; then text by the alphabet, ignoring case. Items with a null, empty or missing value come last in either direction, and `max` and `min` skip them. Equal items keep their order. Lists and maps have no order (232) without `by`.
@@ -792,9 +792,10 @@ In the `lists` module (ADR-0044), with the same rules as the sentinels: always o
 `foreach [list] ( body … )` is a special form like `ifelse` (ADR-0045): no permission, cooldown or index of its own. `foreach {channel.points} ( echo {$item[key]} has {$item[value]} )`. Evaluation is in §6.3.
 
 - **The item** is `{$item}`, anywhere in the body, store targets included: `-> channel.seen[$item]`. A map's items are `{key, value}`. At the start of the body `_` is the item too, until a command has run. Without its `$`, `[item]` is the literal key `item`.
-- `$item` outside a `foreach` is 222 (`E_BAD_REFERENCE`), as it is in the body of a custom command the loop calls: pass it as an argument. In a loop inside a loop it is the inner one's.
+- **`{$itemnumber}`** counts the items from 1: `sort {channel.points} desc | foreach ( echo #{$itemnumber} {$item[key]} )`.
+- `$item` or `$itemnumber` outside a `foreach` is 222 (`E_BAD_REFERENCE`), as it is in the body of a custom command the loop calls: pass it as an argument. In a loop inside a loop it is the inner one's.
 - **The list** may be piped in: `sort {channel.points} desc | take 3 | foreach ( … )`.
-- **The result** is the list of what each turn returned, and its message is their messages joined by `, `. An empty list gives success with no output.
+- **The result** is the list of what each turn returned, and its message is their messages joined by `, `. To join them another way, pipe the list on: `foreach … ( … ) | jointext " | "`. An empty list or map gives success with no output.
 - **It stops at the first item that fails,** with that failure. End the body in `|| true` to go on.
 - **Limits:** every turn counts toward `MAX_INVOCATIONS`, a branch or a custom command as preflight counts it. A list too long for that is refused before the first item runs; a loop inside a loop is counted when it is reached, so it can end the outer one partway. The timeouts and `MAX_EXPR_OPS` cover the whole loop, and a command on cooldown fails its turn as it would anywhere.
 - `_N` inside the body never reads the turn before.
@@ -850,7 +851,7 @@ With `--run`, it also evaluates the expression with a **discarded** write buffer
 - **2.0** (ADR-0018) changes how existing input parses: `>`/`>>` became `->`/`-->`, `{N}` became `{_N}`, the bot's fields took a `$`, reads into values use `[ ]`, and placeholders hold expressions. The implementation keeps only the 2.0 parser. Every stored 1.0 body (custom command versions, triggers, callbacks) was rewritten to 2.0 by `scripts/migrate_v2.py`, which checked each rewrite parsed and marked it `"2.0"`. The script and its `lang/migrate.py` were removed once every deployment had run it (2026-10-23); git history has them. Stored rows still carry `syntax_version`, so a future change can find what it has to rewrite. The script also listed what no rewrite could decide: bodies that read a result's `.code` (a missing placeholder is now 230, not 2), and custom commands whose names 2.0 took (`check`, `calc`, `ifelse`, the operator commands, and names made only of digits). The rewrite changed the stored version in place rather than adding a custom command version, because it didn't change what the command does.
 - **2.0, 2026-10-23:** glued `ifelse` branches (§2.3), and words after the else branch are `E_EXPR_SYNTAX` instead of an internal error. Both only make input that used to fail parse, so `syntax_version` stays `"2.0"` and nothing stored changes.
 - **2.1, 2026-10-24** (ADR-0037): more conditions in `ifelse` (§8.2), and the `switch` form (§8.3). Both only make input that used to fail parse valid, so this is a minor version: bodies saved from now on record `"2.1"`, and stored `"2.0"` bodies parse and run unchanged, so nothing is rewritten. A custom command named `switch` could be called before and can't now, so `switch` and `ifelse` are refused as names.
-- **2.2, 2026-12-31** (ADR-0045): the `foreach` form (§8.5) and `$item`. A minor version, as 2.1 was: stored bodies parse and run unchanged. `foreach` is refused as a name.
+- **2.2, 2026-12-31** (ADR-0045): the `foreach` form (§8.5), `$item` and `$itemnumber`. A minor version, as 2.1 was: stored bodies parse and run unchanged. `foreach` is refused as a name.
 - Deferred features are tracked in language proposal §6: the `?` suffix, and `;` behavior.
 
 ---
@@ -1326,7 +1327,7 @@ Accessor    ::= 'len' | 'keys' | 'values' | 'template' | 'human' | Type
 Key         ::= Identifier | Expression
 Atom        ::= Number | String | 'true' | 'false' | '(' Expression ')' | Placeholder | Reference
 Reference   ::= '$' BotRoot '.' Identifier
-              | '$item'
+              | '$item' | '$itemnumber'
               | '_' Digits? ( '.' ( 'code' | 'message' | 'data' ) )?
               | 'arg' '.' ( Digits ( '+' | '+raw' )? | Identifier )
               | 'args'

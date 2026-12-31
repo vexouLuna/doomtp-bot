@@ -11,7 +11,12 @@ from doomtp_bot.runtime.result import Code, ErrorCode
 from doomtp_bot.runtime.variables import InMemoryVariableStore, VarKey
 from tests.runtime.helpers import make_runtime, run
 
-STORED: dict[str, Any] = {"points": {"alice": 40, "bob": 7}, "total": {"alice": 100}, "names": ["bob", "cat"]}
+STORED: dict[str, Any] = {
+    "points": {"alice": 40, "bob": 7},
+    "total": {"alice": 100},
+    "names": ["bob", "cat"],
+    "empty": {},
+}
 
 
 def stored() -> InMemoryVariableStore:
@@ -34,6 +39,15 @@ def stored() -> InMemoryVariableStore:
         ("foreach [1,2] ( foreach [3,4] ( echo {$item} ) && echo {$item} )", "1, 2"),
         ("foreach [1,2] ( foreach [[5,6]] ( foreach {$item} ( echo {$item} ) ) )", "5, 6, 5, 6"),
         ("foreach [] ( echo x )", None),
+        ("sort [] | foreach {_} ( echo x )", None),  # an empty result is a list, not a missing value
+        ("sort {channel.empty} | foreach ( echo x ) | jointext { _ }", None),
+        ("foreach {channel.empty} ( echo x )", None),
+        ("sort [] | len {_}", "0"),
+        ("sort [5] && random {_}", "5"),
+        ("foreach [7,3] ( echo #{$itemnumber}: {$item} )", "#1: 7, #2: 3"),
+        ('foreach [7,3] ( echo #{$itemnumber}: {$item} ) | jointext " | "', "#1: 7 | #2: 3"),
+        ("foreach [7,3] ( foreach [1,1] ( echo x ) && echo {$itemnumber} )", "1, 2"),
+        ("foreach [7,3] ( calc $itemnumber * 10 )", "10, 20"),
         ("ifelse {true} ( foreach [1] ( echo {$item} ) )", "1"),
         ("foreach [1,2] ( ( ifelse {$item == 1} ( echo a ) ( true ) ) && echo {_1 ?? none} )", "a, none"),
     ],
@@ -49,6 +63,8 @@ async def test_what_it_says(line: str, said: str | None) -> None:
         ("foreach ( echo x )", ErrorCode.E_TYPE, "needs a list or map"),
         ("foreach {channel.nope} ( echo x )", ErrorCode.E_MISSING_VALUE, "channel.nope"),
         ("echo {$item}", ErrorCode.E_BAD_REFERENCE, "inside foreach"),
+        ("echo {$itemnumber}", ErrorCode.E_BAD_REFERENCE, "{$itemnumber} is only there inside foreach"),
+        ("sort [] | echo {_}", ErrorCode.E_MISSING_VALUE, "{_}"),  # text still has nothing to show
         ("foreach {$item} ( echo x )", ErrorCode.E_BAD_REFERENCE, "inside foreach"),
         ("foreach [1] ( echo x ) && echo {$item}", ErrorCode.E_BAD_REFERENCE, "inside foreach"),
         ("foreach [1] ( nope )", Code.UNKNOWN, "unknown command"),

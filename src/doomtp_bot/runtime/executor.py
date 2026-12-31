@@ -209,6 +209,7 @@ class Scope:
         self.bodies = bodies or {}  # resolutions inside each custom command body, by command id
         self.command_id = command_id  # whose body this is; "" for a line
         self.item: Any = MISSING  # `$item`, inside a `foreach`
+        self.item_number = 0  # `$itemnumber`, from 1
         self.results: dict[int, Result] = {}
         self.executed: list[int] = []
 
@@ -289,7 +290,7 @@ class Executor:
         try:
             given = stdin.data if node.subject is None and stdin is not None else None
             if node.subject is not None:
-                given = await self.argument(node.subject, ctx, scope, prev)
+                given = await self.argument(node.subject, ctx, scope, prev, whole=True)
         except (MissingValue, ExprError, SubstFailed) as exc:
             return expression_failure(exc)
         found = collection(given)
@@ -305,13 +306,13 @@ class Executor:
             return error_result("E_TOO_MANY", problem, max=limit)
         ctx.commands = total
         inside = [inv.index for inv in invocations(node.body)]
-        outer, data, said = scope.item, list[Any](), list[str]()
+        outer, data, said = (scope.item, scope.item_number), list[Any](), list[str]()
         try:
-            for item in items:
+            for number, item in enumerate(items, 1):
                 ctx.ensure_not_cancelled()
                 for index in inside:  # `{_N}` never reads what the item before this one left
                     scope.results.pop(index, None)
-                scope.item = item
+                scope.item, scope.item_number = item, number
                 result = await self._eval(node.body, ctx, scope, Result.success(show_item(item), item), None)
                 if not result.ok:
                     return result
@@ -320,7 +321,7 @@ class Executor:
                 if result.message:
                     said.append(result.message)
         finally:
-            scope.item = outer
+            scope.item, scope.item_number = outer
         done = Result.success(", ".join(said), data)
         if done.data_size() > MAX_DATA_BYTES:
             return error_result("E_DATA_TOO_LARGE", "foreach produced too much data")
@@ -351,7 +352,11 @@ class Executor:
                     raise MissingValue(render_expr(inv.expr))
                 values, params = (render(value),), {"value": value}
             else:
-                raws = [await self.argument(arg, ctx, scope, prev, expanded) for arg in inv.args]
+                whole = {p.index for p in spec.params if p.type in ("any", "list", "map") and not p.variadic}
+                raws = [
+                    await self.argument(arg, ctx, scope, prev, expanded, whole=n in whole)
+                    for n, arg in enumerate(inv.args, 1)
+                ]
                 values = tuple(render(raw) for raw in raws)
                 params = await self.bind(spec, values, ctx, tuple(raws))
             # And claimed with no await before it runs: expanding the arguments can wait on the database,
@@ -483,25 +488,25 @@ class Executor:
         scope: Scope,
         prev: Result | None,
         expanded: dict[Span, str] | None = None,
+        whole: bool = False,
     ) -> Any:
         """An argument's value: a lone placeholder keeps its value's type, anything else is text.
 
-        `expanded` collects the text each placeholder rendered to, by span, for `ScopeArgs.typed`.
+        `expanded` collects the text each placeholder rendered to, by span, for `ScopeArgs.typed`. `whole` is for
+        a taker of lists and maps: a bare `{_}` brings its result's along, and an empty one is not missing.
         """
         if _is_lone(arg):
             ph: Placeholder = arg[0]  # type: ignore[assignment]
+            if whole and ph.fallback is None and isinstance(ph.expr, Ref) and ph.expr.root.startswith("_"):
+                result = self.result_ref(ph.expr.root, scope, prev)
+                if not ph.expr.path and result is not None and isinstance(result.data, (list, dict)):
+                    shown = Shown(result.message or "", result.data)
+                    if expanded is not None:
+                        expanded[ph.span] = shown
+                    return shown
             value = await self.placeholder_value(ph, ctx, scope, prev)
             if expanded is not None:
                 expanded[ph.span] = render(value)
-            if (
-                isinstance(ph.expr, Ref)
-                and ph.expr.root.startswith("_")
-                and not ph.expr.path
-                and isinstance(value, str)
-            ):
-                result = self.result_ref(ph.expr.root, scope, prev)
-                if result is not None and isinstance(result.data, (list, dict)):
-                    return Shown(value, result.data)
             return value
         if _is_keyed(arg):  # `key={…}`: text, but `result` keeps the value (ADR-0037)
             key: Text = arg[0]  # type: ignore[assignment]
@@ -679,6 +684,8 @@ class Executor:
             return descend(await self.next_stream(ctx), path[1:])
         if root == "$item":
             return scope.item
+        if root == "$itemnumber":
+            return scope.item_number
         if root.startswith("$"):
             fields = self.bot_fields(ctx, root[1:])
             return MISSING if fields is None else descend(fields, path)
