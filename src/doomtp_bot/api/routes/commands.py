@@ -572,7 +572,7 @@ async def set_pack_trigger(
     """Add or replace one of the pack's triggers, which run wherever it is published and its module is on."""
     user_id, _ = _me(caller)
     pack = await _own_pack(request, user_id, name)
-    commands, internal = await _packs(request).trigger_calls(pack.id)
+    commands = await _packs(request).trigger_calls(pack.id)
     try:
         trigger, created = await _triggers(request).set_pack_trigger(
             pack_id=pack.id,
@@ -584,7 +584,6 @@ async def set_pack_trigger(
             cooldown_s=body.cooldown_s,
             user_cooldown_s=body.user_cooldown_s,
             commands=commands,
-            internal=internal,
             actor_user_id=user_id,
             via=caller.actor.via,
         )
