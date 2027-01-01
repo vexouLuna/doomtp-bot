@@ -23,6 +23,7 @@ from vex_platform.actor import VIAS, Via
 from vex_platform.actor import Actor as PlatformActor
 
 from doomtp_bot.api import deps
+from doomtp_bot.api.session_store import SessionStore, SessionUnchecked
 from doomtp_bot.api.sessions import SESSION_COOKIE, AdminAuth, Session
 from doomtp_bot.policy.repository import Actor
 from doomtp_bot.policy.roles import (
@@ -120,10 +121,18 @@ async def current_session(request: Request) -> Session | None:
     token = request.cookies.get(SESSION_COOKIE)
     session = auth.session(token)
     signin = getattr(request.app.state, "twitch_signin", None)
+    store: SessionStore | None = getattr(request.app.state, "session_store", None)
+    if session is None and token and store is not None:
+        try:
+            session = await store.restore(token, auth, signin)
+        except SessionUnchecked as exc:  # not a 401: that would sign the person out of the site
+            raise HTTPException(status_code=503, detail="couldn't check your sign-in; try again in a moment") from exc
     if session is None or session.grant is None or signin is None:
         return session
     if not await signin.refresh(session):
         auth.logout(token)
+        if store is not None:
+            await store.delete(token)
         return None
     return session
 

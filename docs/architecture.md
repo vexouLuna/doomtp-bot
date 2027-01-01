@@ -57,6 +57,7 @@ A multi-channel Twitch chat bot written in Python, self-hosted on a homelab in a
 | [ADR-0043](adr/0043-configurable-run-limits.md) | Run limits a bot admin can change |
 | [ADR-0044](adr/0044-list-commands.md) | Commands that sort, compare and combine lists and maps |
 | [ADR-0045](adr/0045-foreach.md) | `foreach`, a loop over a list or map |
+| [ADR-0046](adr/0046-sign-ins-that-survive-a-restart.md) | Web sign-ins that survive a restart |
 
 ---
 
@@ -689,7 +690,8 @@ A **race window** remains: a mod can act after the message has already been sent
 | `/docs`, `/openapi.json` | **Now** | Swagger UI and the OpenAPI document. Exactly these two: `/docs/…` below them are the web site's pages. |
 
 The admin password (`ADMIN_PASSWORD`) is hashed with scrypt from the standard library, not argon2 — one
-less native dependency — and sessions live in memory (`api/sessions.py`). Without a password the password
+less native dependency — and sessions live in memory (`api/sessions.py`);
+sign-ins through vex-auth are also saved, so a restart keeps them (`api/session_store.py`, ADR-0046). Without a password the password
 login is off, and a Twitch sign-in still works. The password is the way in when Twitch is down or the
 sign-in isn't set up, so it is taken only from `ADMIN_PASSWORD_NETWORKS` (this host and the private ranges
 by default): the public site offers Twitch alone, and `admin_enabled` in `GET /session` is false there.
@@ -725,7 +727,7 @@ is a user (ADR-0026). The callback sets the session cookie and redirects to `nex
 path on this site. Every failure redirects to the site's `/admin/login?error=<reason>` (`denied`,
 `expired`, `twitch`, `not_configured`; `no_channels` is no longer sent), never to a page of the bot's. The state is also
 kept in a short-lived cookie, so a callback is taken only from the browser that started it. The user's
-token stays with the session, in memory, and nothing is written to the database. Role and channels are
+token stays with the session, in memory, and is never written to the database. Role and channels are
 worked out again at most every five minutes, on the next request (`current_session` in
 `api/access.py`): channels the user lost go at once, and a user Twitch no longer vouches for is signed out,
 and one who manages nothing any more becomes a user. A request to Twitch that merely failed keeps what the session

@@ -1,7 +1,7 @@
 """`/api/v1/session` and `/api/v1/keys`: the admin login and API keys, for the web site (ADR-0016).
 
-A session comes from the admin password here or from signing in with Twitch (ADR-0017); both live in
-memory (`api/sessions.py`). The session cookie is `HttpOnly`; the browser learns the CSRF token from
+A session comes from the admin password here or from signing in with Twitch (ADR-0017); they live
+in memory (`api/sessions.py`), and the saved ones come back after a restart (`api/session_store.py`). The session cookie is `HttpOnly`; the browser learns the CSRF token from
 `GET /session` instead and sends it back in `X-CSRF-Token` on every change.
 
 API keys are managed with a session only. A key that could mint keys would turn one leaked `write` key
@@ -11,6 +11,7 @@ into a permanent one, and scripts have no business creating credentials.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import time
 from typing import Any
 
@@ -19,13 +20,35 @@ from pydantic import BaseModel, Field
 
 from doomtp_bot.api.access import caller_for_session, current_session
 from doomtp_bot.api.keys import SCOPES, ApiKey, ApiKeyError, ApiKeyService
-from doomtp_bot.api.sessions import SESSION_COOKIE, AdminAuth, LoginLimiter, Networks, Session, address_in
+from doomtp_bot.api.session_store import SessionStore
+from doomtp_bot.api.sessions import (
+    SESSION_COOKIE,
+    AdminAuth,
+    LoginLimiter,
+    Networks,
+    Session,
+    address_in,
+    csrf_for,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["session"])
 
 
 def _auth(request: Request) -> AdminAuth:
     return request.app.state.admin_auth  # type: ignore[no-any-return]
+
+
+def _store(request: Request) -> SessionStore | None:
+    return getattr(request.app.state, "session_store", None)
+
+
+async def end_session(request: Request) -> None:
+    """End the session the request came with, if any, here and where it was saved."""
+    token = request.cookies.get(SESSION_COOKIE)
+    _auth(request).logout(token)
+    store = _store(request)
+    if store is not None:
+        await store.delete(token)
 
 
 def _limiter(request: Request) -> LoginLimiter:
@@ -177,7 +200,7 @@ async def login(request: Request, body: Login, response: Response) -> dict[str, 
     if not await asyncio.to_thread(auth.check_password, body.password):
         raise HTTPException(status_code=401, detail="wrong password")
     limiter.reset(address)
-    auth.logout(request.cookies.get(SESSION_COOKIE))
+    await end_session(request)
     session = auth.login()
     set_session_cookie(request, response, session)
     return _session_json(request, session)
@@ -187,11 +210,12 @@ async def login(request: Request, body: Login, response: Response) -> dict[str, 
 async def logout(request: Request) -> Response:
     auth = _auth(request)
     token = request.cookies.get(SESSION_COOKIE)
-    if auth.session(token) is not None:
+    store = _store(request)
+    if token and (auth.session(token) is not None or (store is not None and await store.has(token))):
         # A cross-site page must not be able to log you out. No refresh first: leaving needs no permission.
-        if not auth.valid_csrf(token, request.headers.get("x-csrf-token")):
+        if not hmac.compare_digest(csrf_for(token), request.headers.get("x-csrf-token") or ""):
             raise HTTPException(status_code=403, detail="a session write needs the X-CSRF-Token header")
-        auth.logout(token)
+        await end_session(request)
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE)
     return response

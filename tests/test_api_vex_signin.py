@@ -10,12 +10,15 @@ import httpx
 import pytest
 
 from doomtp_bot.api.keys import ApiKeyService
-from doomtp_bot.api.sessions import SESSION_COOKIE
+from doomtp_bot.api.session_store import SessionStore
+from doomtp_bot.api.sessions import SESSION_COOKIE, SESSION_TTL_S, AdminAuth
+from doomtp_bot.storage.db import fetch_all, transaction
 from doomtp_bot.twitch.auth import OAuthError
 from doomtp_bot.twitch.signin import REFRESH_S, TokenRevoked, VexAuthHttp, VexSignIn
 from tests.test_api_data import (  # noqa: F401  (fixtures)
     CHANNEL_ID,
     CHANNEL_LOGIN,
+    PASSWORD,
     app_and_keys,
     client,
 )
@@ -180,3 +183,114 @@ async def test_vex_auth_http_errors_read_the_problem_code() -> None:
     for status in (404, 409, 410):
         with pytest.raises(TokenRevoked, match="scope_missing"):
             await ScriptedVexAuthHttp((status, {"code": "scope_missing"})).moderated_channels("1")
+
+
+# ── across a restart (ADR-0046) ─────────────────────────────────────────
+
+
+def restart(app: Any) -> None:
+    """What a restart does to the sessions: the ones in memory are gone."""
+    app.state.admin_auth = AdminAuth(password="dummy-password")
+
+
+@pytest.fixture
+def saved(app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any]) -> SessionStore:
+    app = app_and_keys[0]
+    app.state.session_store = SessionStore(app.state.bot_db)
+    return app.state.session_store  # type: ignore[no-any-return]
+
+
+async def rows(store: SessionStore) -> list[dict[str, Any]]:
+    return await fetch_all(store.conn, "SELECT * FROM web_sessions")
+
+
+async def test_a_sign_in_survives_a_restart(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    before = (await client.get("/api/v1/session")).json()
+    restart(app_and_keys[0])
+    # The first thing after the restart is a save from a page that was already open, with its old CSRF token.
+    refused = await client.post("/api/v1/me/custom-commands", json={})
+    assert refused.status_code == 403
+    accepted = await client.post("/api/v1/me/custom-commands", json={}, headers={"X-CSRF-Token": before["csrf"]})
+    assert accepted.status_code == 422  # past the sign-in and the CSRF check, to the body's own
+    after = (await client.get("/api/v1/session")).json()
+    assert abs(after.pop("expires_at") - before.pop("expires_at")) < 5000
+    assert after == before
+
+
+async def test_the_cookie_itself_is_not_stored(
+    client: httpx.AsyncClient, vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    (row,) = await rows(saved)
+    cookie = client.cookies[SESSION_COOKIE]
+    assert cookie and cookie not in str(row) and (await client.get("/api/v1/session")).json()["csrf"] not in str(row)
+
+
+async def test_a_restored_session_has_the_access_of_now(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    vex["http"].moderated = {}
+    restart(app_and_keys[0])
+    session = (await client.get("/api/v1/session")).json()
+    assert (session["role"], session["channels"]) == ("user", [])
+
+
+async def test_signing_out_everywhere_ends_a_saved_session(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    restart(app_and_keys[0])
+    vex["http"].signed_out.add("sid-mod")
+    assert (await client.get("/api/v1/session")).json()["authenticated"] is False
+    assert await rows(saved) == []
+
+
+async def test_signing_out_ends_it_for_good(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    cookie = client.cookies[SESSION_COOKIE]
+    csrf = {"X-CSRF-Token": (await client.get("/api/v1/session")).json()["csrf"]}
+    restart(app_and_keys[0])  # signing out may be the first thing after a restart
+    assert (await client.delete("/api/v1/session")).status_code == 403
+    assert (await client.delete("/api/v1/session", headers=csrf)).status_code == 204
+    assert await rows(saved) == []
+    client.cookies.set(SESSION_COOKIE, cookie)
+    assert (await client.get("/api/v1/session")).json()["authenticated"] is False
+
+
+async def test_an_unreachable_vex_auth_signs_nobody_out(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    restart(app_and_keys[0])
+    vex["http"].fail = True
+    assert (await client.get("/api/v1/session")).status_code == 503
+    vex["http"].fail = False
+    assert (await client.get("/api/v1/session")).json()["authenticated"] is True
+
+
+async def test_a_saved_session_still_ends_after_its_eight_hours(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    await sign_in(client, "mod")
+    async with transaction(saved.conn):
+        await saved.conn.execute(
+            "UPDATE web_sessions SET created_at = created_at - %s", (int(SESSION_TTL_S * 1000) + 1,)
+        )
+    restart(app_and_keys[0])
+    assert (await client.get("/api/v1/session")).json()["authenticated"] is False
+    await sign_in(client, "owner")  # the next sign-in clears the old row away
+    assert [r["user_login"] for r in await rows(saved)] == ["owner"]
+
+
+async def test_a_password_session_is_not_saved(
+    client: httpx.AsyncClient, app_and_keys: tuple[Any, ApiKeyService], vex: dict[str, Any], saved: SessionStore
+) -> None:
+    app_and_keys[0].state.admin_password_networks = None
+    assert (await client.post("/api/v1/session", json={"password": PASSWORD})).status_code == 200
+    assert await rows(saved) == []

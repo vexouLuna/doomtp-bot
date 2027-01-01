@@ -2,8 +2,8 @@
 
 The admin password is hashed with scrypt from the standard library and compared in constant time. It is
 the way in that doesn't depend on Twitch; a Twitch sign-in makes the same kind of session. Sessions live
-in memory: this is one process, and a restart logging everyone out is the right default. Without a
-configured password, the password login is off rather than open.
+in memory: this is one process. Sign-ins through vex-auth are also saved, so a restart keeps them
+(`session_store.py`, ADR-0046). Without a configured password, the password login is off rather than open.
 """
 
 from __future__ import annotations
@@ -50,6 +50,12 @@ def address_in(address: str, networks: Networks | None) -> bool:
 def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     salt = salt or secrets.token_bytes(16)
     return salt, hashlib.scrypt(password.encode("utf-8"), salt=salt, dklen=32, **SCRYPT)
+
+
+def csrf_for(token: str) -> str:
+    """A session's CSRF token. Made from the cookie, so a page open across a restart still has the right one;
+    it says nothing about the cookie, which pages can't read."""
+    return hmac.new(token.encode("utf-8"), b"csrf", hashlib.sha256).hexdigest()
 
 
 @dataclass
@@ -110,8 +116,11 @@ class AdminAuth:
         channels: frozenset[str] | None = None,
         grant: object | None = None,
         checked_at: float = 0.0,
+        token: str | None = None,
+        age_s: float = 0.0,
     ) -> Session:
-        """A new session. Without arguments, the password's admin session."""
+        """A new session. Without arguments, the password's admin session. `token` and `age_s` are for one that
+        was saved before a restart: it keeps its cookie, and the time it had left."""
         if role not in ("admin", "moderator", "user"):
             raise ValueError(f"unknown session role {role}")
         if role == "moderator" and (user_id is None or not channels):
@@ -122,10 +131,11 @@ class AdminAuth:
             channels = frozenset()
         now = self._now()  # the sessions that ran out go now, not only when someone presents one again
         self._sessions = {t: s for t, s in self._sessions.items() if now - s.created_at <= self.ttl_s}
+        token = token or secrets.token_urlsafe(32)
         session = Session(
-            secrets.token_urlsafe(32),
-            self._now(),
-            secrets.token_urlsafe(16),
+            token,
+            now - age_s,
+            csrf_for(token),
             role=role,
             user_id=user_id,
             user_login=user_login,
