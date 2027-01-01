@@ -20,6 +20,7 @@ from vex_platform.jobs import JobRuntime, Registry
 from doomtp_bot import __version__
 from doomtp_bot.api.app import create_app
 from doomtp_bot.api.keys import ApiKeyService
+from doomtp_bot.api.session_store import SessionStore
 from doomtp_bot.app.dispatch import Dispatcher
 from doomtp_bot.audit.log import TABLE as AUDIT_TABLE
 from doomtp_bot.audit.log import copy_legacy_audit
@@ -459,6 +460,7 @@ class Bot:
                 "backfill": self.backfill_queue,
                 "explain_reports": self.explain_reports,
                 "twitch_signin": self.signin,
+                "session_store": SessionStore(self.dbs.bot),  # sign-ins a restart keeps (ADR-0046)
                 "live": self.live,  # /api/v2/channels/{login}/chat/live (ADR-0038)
                 "pronouns": self.pronouns,  # /api/v2/channels/{login}/pronouns (ADR-0039)
             },

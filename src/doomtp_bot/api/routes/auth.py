@@ -19,8 +19,9 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from doomtp_bot.api.routes.session import secure_cookies, set_session_cookie
-from doomtp_bot.api.sessions import SESSION_COOKIE, AdminAuth
+from doomtp_bot.api.routes.session import end_session, secure_cookies, set_session_cookie
+from doomtp_bot.api.session_store import SessionStore
+from doomtp_bot.api.sessions import AdminAuth
 from doomtp_bot.twitch.auth import BROADCASTER_SCOPES, ELEVATED_SCOPES, STATE_TTL_S, OAuthError, TwitchAuth
 from doomtp_bot.twitch.signin import SignInError, TwitchSignIn, safe_next
 
@@ -137,7 +138,7 @@ async def admin_callback(
     except SignInError as exc:
         return _back_to_login(exc.reason, next_path)
     auth: AdminAuth = request.app.state.admin_auth
-    auth.logout(request.cookies.get(SESSION_COOKIE))
+    await end_session(request)
     session = auth.login(
         role=access.role,
         user_id=grant.user_id,
@@ -146,6 +147,9 @@ async def admin_callback(
         grant=grant,
         checked_at=signin.clock(),
     )
+    store: SessionStore | None = getattr(request.app.state, "session_store", None)
+    if store is not None:
+        await store.save(session, auth.ttl_s)
     response = RedirectResponse(next_path, status_code=302)
     set_session_cookie(request, response, session)
     response.delete_cookie(SIGNIN_COOKIE, path=SIGNIN_PATH)

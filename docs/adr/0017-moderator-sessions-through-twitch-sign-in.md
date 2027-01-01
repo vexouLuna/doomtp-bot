@@ -103,7 +103,7 @@ last refresh.
 - **Harder:** every route now has to say who may use it; a new route without that check should fail a
   test, not quietly allow everyone.
 - **Sharp edge:** sessions are in memory. A restart signs everyone out, as it does for the password
-  session today.
+  session today. *(Sign-ins through vex-auth survive one since ADR-0046.)*
 - **Settled on 2026-09-26:** `/runs` and `/messages` stay admin-only for now; publications are read-only
   for moderators, even though chat lets a moderator `cc disable` one; `channels` carries logins only.
 

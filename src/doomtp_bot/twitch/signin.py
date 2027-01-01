@@ -1,8 +1,8 @@
 """Signing in to the web admin with Twitch (ADR-0017).
 
 `/auth/admin/login` → Twitch → `/auth/admin/callback` → a session cookie → back to the page the user
-started from. Unlike the two flows in `auth.py`, nothing is stored in the database: the token only says
-who the user is and which channels they moderate, and it lives with their session, in memory.
+started from. Unlike the two flows in `auth.py`, no token is stored in the database: it only says who the
+user is and which channels they moderate, and it lives with their session, in memory.
 
 What a user may do follows from who they are:
   * a bot owner (`BOT_OWNER_IDS`) or a global bot admin is an **admin**, every channel;
