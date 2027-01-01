@@ -187,7 +187,20 @@ class ForEach:
     at: int = field(default=0, compare=False, repr=False)  # where it is in its text, which tells two apart
 
 
-type Node = And | Or | Pipe | Group | Store | Invocation | IfElse | Switch | ForEach
+@dataclass(frozen=True, slots=True)
+class After:
+    """`after <delay> [name=…] ( body )`: the body runs later, in a run of its own (ADR-0047)."""
+
+    delay: Arg
+    name: Arg | None
+    body: Group
+    at: int = field(default=0, compare=False, repr=False)  # where it is in `source`, to find it again when it is due
+    source: str = field(default="", compare=False, repr=False)  # the whole text, so its `_N` keep their numbers
+    text: str = field(default="", compare=False, repr=False)  # the body as written
+    prefix: str = field(default="", compare=False, repr=False)  # the command sign it was read with
+
+
+type Node = And | Or | Pipe | Group | Store | Invocation | IfElse | Switch | ForEach | After
 
 
 # ── Walking ─────────────────────────────────────────────────────────────────
@@ -269,6 +282,11 @@ def invocations(node: Node) -> list[Invocation]:
         case ForEach(subject, body):
             found = [i for inv in arg_substitutions(subject or ()) for i in _with_substitutions(inv)]
             return found + invocations(body)
+        case After(delay, name, body):
+            found = [
+                i for word in (delay, name or ()) for inv in arg_substitutions(word) for i in _with_substitutions(inv)
+            ]
+            return found + invocations(body)
     raise TypeError(f"not an AST node: {node!r}")
 
 
@@ -292,6 +310,8 @@ def endings(node: Node) -> list[Invocation | None]:
             return found + (endings(default) if default is not None else [None])
         case ForEach():
             return [None]  # a list, whatever its body returns
+        case After():
+            return [None]  # when it is due; its body hasn't run yet
     raise TypeError(f"not an AST node: {node!r}")
 
 
@@ -308,7 +328,7 @@ def child_nodes(node: Node) -> tuple[Node, ...]:
             return (then,) if else_ is None else (then, else_)
         case Switch():
             return tuple(node.branches)
-        case ForEach(_, body):
+        case ForEach(_, body) | After(_, _, body):
             return (body,)
     raise TypeError(f"not an AST node: {node!r}")
 
@@ -429,4 +449,7 @@ def to_canonical(node: Node) -> str:
         case ForEach(subject, body):
             over = "" if subject is None else json.dumps(render_parts(subject), ensure_ascii=False) + ", "
             return f"ForEach({over}{to_canonical(body)})"
+        case After(delay, name, body):
+            words = [json.dumps(render_parts(w), ensure_ascii=False) for w in (delay, name) if w is not None]
+            return f"After({', '.join(words)}, {to_canonical(body)})"
     raise TypeError(f"not an AST node: {node!r}")

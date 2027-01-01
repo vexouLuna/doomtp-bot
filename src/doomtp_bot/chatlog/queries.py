@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from doomtp_bot.chatlog import events
-from doomtp_bot.storage.db import Connection, fetch_all
+from doomtp_bot.storage.db import Connection, fetch_all, fetch_one
 
 MAX_QUERY_CHARS = 200
 
@@ -66,3 +66,17 @@ async def latest_badges(conn: Connection, user_id: str) -> list[tuple[str, str |
         (row["channel_id"], json.dumps(events.message(row["raw_format"], row["raw"]).get("badges") or []))
         for row in rows
     ]
+
+
+async def badges_since(conn: Connection, channel_id: str, user_id: str, since_ms: int) -> frozenset[str] | None:
+    """The badge set ids on what `user_id` last said here after `since_ms`, or None if they said nothing."""
+    row = await fetch_one(
+        conn,
+        "SELECT raw, raw_format FROM messages WHERE channel_id = %s AND user_id = %s AND sent_at > %s"
+        " ORDER BY sent_at DESC LIMIT 1",
+        (channel_id, user_id, since_ms),
+    )
+    if row is None:
+        return None
+    badges = events.message(row["raw_format"], row["raw"]).get("badges") or []
+    return frozenset(str(b["set_id"]) for b in badges)

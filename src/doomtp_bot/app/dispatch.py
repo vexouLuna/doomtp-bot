@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from doomtp_bot.core.outbox import Outbox
     from doomtp_bot.core.streams import StreamStatus
     from doomtp_bot.customcmds.service import CustomCommandService
+    from doomtp_bot.delays.store import DelayedRuns
     from doomtp_bot.moderation.automod import AutoMod
     from doomtp_bot.moderation.index import ModerationIndex
     from doomtp_bot.policy.service import PolicyService
@@ -87,6 +88,7 @@ class Dispatcher:
         bot_badges: BotBadges | None = None,
         watchers: Sequence[ChatWatcher] = (),
         live: LiveFeed | None = None,
+        delays: DelayedRuns | None = None,
         max_concurrent_runs: int = MAX_CONCURRENT_RUNS,
     ) -> None:
         self.runtime = runtime
@@ -103,6 +105,7 @@ class Dispatcher:
         self.customcmds = customcmds
         self.bot_badges = bot_badges
         self.watchers = tuple(watchers)
+        self.delays = delays
         self.live = live  # the live chat feed (ADR-0038)
         # Watcher events run one at a time per channel, in the order the lines came (ADR-0028).
         self._watch_locks: dict[str, asyncio.Lock] = {}
@@ -121,6 +124,8 @@ class Dispatcher:
                     self._spawn(self._notification_triggers(event), f"trigger-{event.id}")
             case MessageDeleted() | UserMessagesCleared() | ChatCleared():
                 self.moderation.record(event)
+                if self.delays is not None:
+                    await self._moderate_delays(event)
                 if self.channels.is_active(event.channel_id):
                     await self.writer.moderation(event)
                     if self.live is not None:
@@ -128,6 +133,15 @@ class Dispatcher:
             case StreamStatusChanged():
                 if self.channels.is_active(event.channel_id):
                     self._spawn(self._stream_triggers(event), f"stream-{event.channel_id}")
+
+    async def _moderate_delays(self, event: MessageDeleted | UserMessagesCleared | ChatCleared) -> None:
+        """What `after` left from a deleted message, or a timed-out chatter's, doesn't run (ADR-0047). Clearing
+        the whole chat is no judgement on anyone, so those stay."""
+        assert self.delays is not None
+        if isinstance(event, MessageDeleted):
+            await self.delays.moderated(event.channel_id, message_id=event.message_id)
+        elif isinstance(event, UserMessagesCleared):
+            await self.delays.moderated(event.channel_id, user_id=event.target_user_id)
 
     async def _message(self, msg: ChatMessage) -> None:
         if not self.channels.is_active(msg.channel_id):

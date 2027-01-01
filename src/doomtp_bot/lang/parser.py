@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from doomtp_bot.lang.ast import (
     Access,
+    After,
     And,
     Arg,
     ArgSource,
@@ -80,7 +81,8 @@ TYPE_NAMES = ("str", "int", "float", "bool", "range", "duration", "user", "url",
 # Commands whose arguments are one expression (ADR-0018 item 6).
 EXPR_COMMANDS = frozenset({"check", "calc"})
 # Words the grammar owns where a command would go: no command can have these names.
-FORM_NAMES = frozenset({"ifelse", "switch", "foreach"})
+FORM_NAMES = frozenset({"ifelse", "switch", "foreach", "after"})
+AFTER_ACTIONS = ("cancel", "list")  # `after cancel …` and `after list` are the command of that name (ADR-0047)
 # Longest first; each alternative requires a following '.' (spec §C.6 VarNs).
 VAR_NAMESPACES = (
     "publisher.channel.chatter",
@@ -462,7 +464,7 @@ class _Parser:
             return self._error(ParseErrorCode.UNEXPECTED_OPERATOR, op=op)
         # Only a form leaves words behind: an invocation reads every word up to an operator.
         return self._error(
-            ParseErrorCode.EXPR_SYNTAX, hint="ifelse, switch and foreach end after their last ( … ) branch"
+            ParseErrorCode.EXPR_SYNTAX, hint="ifelse, switch, foreach and after end after their last ( … ) branch"
         )
 
     def require_operand(self, op: str) -> None:
@@ -534,13 +536,13 @@ class _Parser:
         return target
 
     def primary(self) -> Node:
-        """Primary <- Group / &Reserved %RESERVED / &OperatorToken %UNEXPECTED / IfElse / Switch / ForEach / Invocation"""
+        """Primary <- Group / &Reserved %RESERVED / &OperatorToken %UNEXPECTED / IfElse / Switch / ForEach / After / Invocation"""
         op = self.operator_at(self.pos)
         if op == "(":
             return self.group()
         if op is not None:
             raise self._operator_error(op)
-        form = self.if_else() or self.switch() or self.for_each()
+        form = self.if_else() or self.switch() or self.for_each() or self.after()
         if form is not None:
             return form
         return self.invocation()
@@ -658,6 +660,40 @@ class _Parser:
             raise self._error(ParseErrorCode.EXPR_SYNTAX, hint="foreach needs ( a command ) after its list")
         return ForEach(subject, body, at)
 
+    def after(self) -> After | None:
+        """After <- CmdPrefix? 'after' WS !('cancel' / 'list') Word (WS 'name=' Word)? WS Branch    (ADR-0047)"""
+        at = self.pos
+        if not self.form_keyword("after"):
+            return None
+        if self.after_action(self.pos):
+            self.pos = at
+            return None
+        needs = "after needs a time, then ( a command ): after 5m ( echo hi )"
+        if self.operator_at(self.pos) is not None or self.s.startswith("(", self.pos):
+            raise self._error(ParseErrorCode.EXPR_SYNTAX, hint=needs)
+        delay = self.word()
+        self.require_operand("after")
+        name: Arg | None = None
+        start = self.pos
+        body = self.branch()
+        if body is None and self.s.startswith("name=", self.pos):
+            self.pos += len("name=")
+            if self.eof() or is_ws(self.s[self.pos]):
+                raise self._error(ParseErrorCode.EXPR_SYNTAX, hint="name= needs a name right after it")
+            name = self.word()
+            self.require_operand("after")
+            start = self.pos
+            body = self.branch()
+        if body is None:
+            raise self._error(ParseErrorCode.EXPR_SYNTAX, hint=needs)
+        return After(delay, name, body, at, self.s, self.s[start : self.pos], self.params.prefix)
+
+    def after_action(self, at: int) -> bool:
+        return any(self.s.startswith(a, at) and self._word_ends(at + len(a)) for a in AFTER_ACTIONS)
+
+    def _word_ends(self, at: int) -> bool:
+        return self.boundary(at) or self.subst_end(at) or self.tight_end(at)
+
     def branch(self) -> Group | None:
         """Branch <- Group / TightGroup    (a branch must be a group, so a glued `(` opens one too)"""
         if self.operator_at(self.pos) == "(":
@@ -747,6 +783,13 @@ class _Parser:
             new = "->" if op == ">" else "-->"
             raise self._error(ParseErrorCode.UNEXPECTED_OPERATOR, at, hint=f"{op} is plain text now: store with {new}")
 
+    def _before_action(self) -> bool:
+        """At the end of `after`, with `cancel` or `list` next."""
+        at = self.pos
+        while at < self.n and is_ws(self.s[at]):
+            at += 1
+        return self.after_action(at)
+
     def invocation(self) -> Invocation:
         """Invocation <- CmdPrefix? '@'? Name (ExprArgs / Arg* RawCheck)"""
         start = self.pos
@@ -755,7 +798,9 @@ class _Parser:
         if personal:
             self.pos += 1
         name = self.name()
-        if not personal and name in FORM_NAMES:  # only `{!…}` gets here with one: elsewhere it was read as the form
+        if (
+            not personal and name in FORM_NAMES and not (name == "after" and self._before_action())
+        ):  # only `{!…}` gets here with one: elsewhere it was read as the form
             hint = f"{name} can't go inside {{!…}}: put it after the |, with the commands in its ( … )"
             raise self._error(ParseErrorCode.BAD_PLACEHOLDER, start, hint=hint)
         if not personal and name in EXPR_COMMANDS:
@@ -1460,6 +1505,8 @@ def _number_invocations(node: Node) -> Node:
                 return Switch(subject, numbered, Group(visit(default.inner)) if default is not None else None)
             case ForEach(subject, body, at):
                 return ForEach(subject, Group(visit(body.inner)), at)
+            case After():
+                return dataclasses.replace(n, body=Group(visit(n.body.inner)))
         raise TypeError(f"not an AST node: {n!r}")
 
     return visit(node)
