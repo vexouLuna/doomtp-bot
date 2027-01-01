@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from doomtp_bot.core.schedule import NextStreams
+    from doomtp_bot.runtime.delays import DelayStore
     from doomtp_bot.runtime.engine import Runtime
     from doomtp_bot.runtime.registry import CommandRegistry
 
@@ -22,3 +23,4 @@ class Services:
     runtime: Runtime | None = None  # set by the Runtime that carries them
     registry: CommandRegistry | None = None  # likewise
     schedule: NextStreams | None = None  # `$channel.next_stream`, from Twitch's schedule
+    delays: DelayStore | None = None  # where `after` keeps what it runs later (ADR-0047)

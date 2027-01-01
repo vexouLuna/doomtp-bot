@@ -14,12 +14,21 @@ from doomtp_bot.app.dispatch import Dispatcher
 from doomtp_bot.channels.manager import ChannelManager
 from doomtp_bot.chatlog.live import LiveFeed
 from doomtp_bot.chatlog.writer import ChatLogWriter
-from doomtp_bot.core.events import Badge, ChatCleared, ChatMessage, ChatNotification, MessageDeleted
+from doomtp_bot.core.events import (
+    Badge,
+    ChatCleared,
+    ChatMessage,
+    ChatNotification,
+    MessageDeleted,
+    UserMessagesCleared,
+)
 from doomtp_bot.core.links import BotBadges
 from doomtp_bot.core.outbox import BANNED, Outbox, SendResult
 from doomtp_bot.core.streams import StreamStatus
 from doomtp_bot.customcmds.resolution import CustomCommandLoader
 from doomtp_bot.customcmds.service import CustomCommandService
+from doomtp_bot.delays.runner import DelayRunner
+from doomtp_bot.delays.store import DelayedRuns
 from doomtp_bot.history.backfill import BackfillService
 from doomtp_bot.lang.altprefix import AltPrefix
 from doomtp_bot.lang.parser import DEFAULT_PREFIX
@@ -597,3 +606,29 @@ async def test_the_dispatcher_feeds_the_live_chat_feed(h: Harness) -> None:
     ]  # fmt: skip
     assert [e for e, _ in got[2:]] == ["notification", "delete", "chat_clear"]
     assert got[3][1]["message_id"] == mid
+
+
+async def test_what_after_left_follows_moderation_and_the_roles_of_now(h: Harness) -> None:
+    """ADR-0047: a deleted line or a timeout cancels it, and a moderator who isn't one any more has no rank left."""
+    now = [1_000_000]
+    store = DelayedRuns(h.dbs.bot, clock_ms=lambda: now[0])
+    h.dispatcher.delays = h.dispatcher.runtime.services.delays = store
+    runner = DelayRunner(
+        store=store, runtime=h.dispatcher.runtime, policy=h.policy, outbox=h.dispatcher.outbox,
+        moderation=h.dispatcher.moderation, writer=h.writer, chatlog=h.dbs.chatlog,
+    )  # fmt: skip
+    deleted = await h.say("alice", "!after 5s (echo deleted)")
+    await h.say("alice", "!after 5s (echo kept)")
+    await h.say("bob", "!after 5s (echo timed out)")
+    await h.say("other", "!after 5s (echo {$chatter.is_mod})", badges=("moderator",))
+    await h.settle()
+    assert len(store.in_channel(CHANNEL_ID)) == 4
+    await h.dispatcher.handle(MessageDeleted(CHANNEL_ID, deleted, USERS["alice"], at=1_000_100))
+    await h.dispatcher.handle(UserMessagesCleared(CHANNEL_ID, USERS["bob"], at=1_000_100, duration_s=60))
+    await h.say("other", "no badge any more")
+    await h.settle()
+
+    now[0] += 5000
+    await runner.tick()
+    await runner.drain()
+    assert [text for _, text, _ in h.twitch.sent] == ["kept", "false"]

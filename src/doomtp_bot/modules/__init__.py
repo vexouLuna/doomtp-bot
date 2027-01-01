@@ -14,6 +14,7 @@ def builtin_registry() -> CommandRegistry:
         core,
         core_admin,
         customcmds,
+        delays,
         explain,
         filters,
         help,
@@ -39,6 +40,7 @@ def builtin_registry() -> CommandRegistry:
         moderation,
         logsearch,
         automation,
+        delays,
         explain,
         httpget,
     ):

@@ -715,6 +715,7 @@ def _bot(start: Any, **extra: Any) -> Any:
         "last_run": None,
         "poller": None,
         "backfill_queue": NS(queue_startup=noop),
+        "delays": NS(start=lambda: None),
         "jobs": NS(running=True),
         "writer": NS(end_all_sessions=noop),
         "announced": [],
