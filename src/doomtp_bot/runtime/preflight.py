@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from doomtp_bot.lang.ast import (
+    After,
     And,
     Expr,
     ForEach,
@@ -76,6 +77,8 @@ def first_invocations(node: Node, stdin: bool = False) -> list[Invocation]:
         case Switch():
             return [inv for branch in node.branches for inv in first_invocations(branch, stdin)]
         case ForEach(_, body):
+            return [] if stdin else first_invocations(body)
+        case After(_, _, body):
             return [] if stdin else first_invocations(body)
     raise TypeError(f"not an AST node: {node!r}")
 
@@ -224,14 +227,19 @@ def preflight(
         return None
 
     def check_cond(
-        form: IfElse | Switch | ForEach, here: ExecContext, resolved_map: dict[int, Resolved], stack: tuple[str, ...]
+        form: IfElse | Switch | ForEach | After,
+        here: ExecContext,
+        resolved_map: dict[int, Resolved],
+        stack: tuple[str, ...],
     ) -> Preflight | None:
-        """`ifelse`'s condition, `switch`'s subject and case values, or `foreach`'s list, run before any branch, so only
+        """`ifelse`'s condition, `switch`'s subject and case values, `foreach`'s list, or `after`'s time and name, run before any branch, so only
         commands before them have results."""
         if isinstance(form, IfElse):
             first, words = first_invocations(form.then)[0].index, [form.cond]
         elif isinstance(form, ForEach):
             first, words = first_invocations(form.body)[0].index, [form.subject or ()]
+        elif isinstance(form, After):
+            first, words = first_invocations(form.body)[0].index, [form.delay, form.name or ()]
         else:
             first, words = first_invocations(form.cases[0][1])[0].index, [form.subject, *(v for v, _ in form.cases)]
         for word in words:
@@ -341,6 +349,8 @@ def preflight(
                     failure = walk(body, inside, resolved_map, receives_stdin, stack, branch)
                     outcome.loops[stack[-1] if stack else "", at] = counted - before
                 return failure
+            case After(_, _, body):  # checked now, so a mistake shows at once, and again when it is due
+                return check_cond(n, here, resolved_map, stack) or sub(body)
         return None
 
     def check_branches(branches: list[Node], sub: Callable[[Node, bool], Preflight | None]) -> Preflight | None:

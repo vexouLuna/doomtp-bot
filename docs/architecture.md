@@ -58,6 +58,7 @@ A multi-channel Twitch chat bot written in Python, self-hosted on a homelab in a
 | [ADR-0044](adr/0044-list-commands.md) | Commands that sort, compare and combine lists and maps |
 | [ADR-0045](adr/0045-foreach.md) | `foreach`, a loop over a list or map |
 | [ADR-0046](adr/0046-sign-ins-that-survive-a-restart.md) | Web sign-ins that survive a restart |
+| [ADR-0047](adr/0047-after-delayed-commands.md) | `after`, commands that run later |
 
 ---
 
@@ -548,6 +549,7 @@ triggers(id bigint IDENTITY PRIMARY KEY, channel_id text, type text,
 - **Run log:** `TriggerRunner` writes each run to `command_runs` as chat does, with `trigger_type` set to the trigger's type and `trigger_id` to its id, kept or dropped by the trigger's own `log_level` (default `output`). `!listen|event|timer log <id> [<level>]` sets it.
 - Some trigger types need capabilities. Redemptions and cheers need the elevated tier, and follows need moderator status (ADR-0007).
 
+- **Delays** (ADR-0047): `after 5m ( … )` in any expression leaves its block in `delayed_runs`, and `DelayRunner` (`delays/`) runs it when it is due, `trigger_type` `after`. What allowed it is asked again then: the trigger, the pack, each custom command it was in, and the chatter's rank. Rows are deleted before they run, so none runs twice.
 - **Crons** are timers told *when* instead of *how often*: the five standard fields (`minute hour day month weekday`, with `*`, lists, ranges, steps and names) evaluated in the channel's `timezone`. The scheduler keeps both clocks — monotonic for intervals, so correcting the machine's clock can't skip a timer, and wall clock for crons, which is the whole point of them. A matching minute fires once, and the minute is marked handled even when `only_live` holds it back, so a cron waits for its next time instead of firing late.
 
 **Built so far** (the `automation` module, ADR-0019): `!listen add <name> </regex/> <expression>` with `!listen test <text>`, `!event add <event> <expression>`, `!timer add <every> [jitter=] [only_live] [min_lines=] <expression>`, `!timer cron "<m h dom mon dow>" <expression>`, each with `list`, `rm` and `on`/`off` (a listener by name or id). `!trigger` is the old name for listeners and events, kept for one release. Listeners, the notification events the basic tier receives (raid, sub, resub, gift sub) and `stream_online`/`stream_offline` from the Helix poller run end to end. `follow` needs the bot to be a moderator, and redemptions and cheers the elevated tier: those are stored with a warning naming the missing capability and start working when the probe sees it granted. Timers tick every 5s against a per-channel line counter; `only_live` reads the poller's live set. The `bot_*` events are the bot's own (ADR-0034, `core/bot_events.py`): `bot_online` at start and after a reconnect (`event.reason`, `event.down_s`, and on a reconnect `event.cause`, what the watchdog found; a 15-minute floor on its cooldown), `bot_updated` before it when the version changed since the last run in `bot_runs`, `bot_joined` on joining, and `bot_modded`/`bot_unmodded` when the probe sees moderator granted or taken. Expressions are parsed and filtered before they are stored, and run at the rank of the moderator who created them — never above it.
@@ -761,6 +763,7 @@ src/doomtp_bot/
 ├─ policy/      service.py repository.py snapshot.py roles.py cooldowns.py ✔ one service, not a file per concern
 ├─ customcmds/  service.py resolution.py packs.py params.py                ✔ ADR-0009, ADR-0012
 ├─ variables/   store.py access.py                                         ✔
+├─ delays/      store.py runner.py                                        ✔ `after` (ADR-0047)
 ├─ triggers/    service.py timers.py runner.py cron.py                     ✔ architecture §7
 ├─ watchers/    base.py pyramid.py                                         ✔ ADR-0028
 ├─ filters/     normalize.py matcher.py service.py                         ✔ architecture §9

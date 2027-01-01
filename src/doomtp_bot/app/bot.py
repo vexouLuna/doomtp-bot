@@ -42,6 +42,8 @@ from doomtp_bot.customcmds.packs import PackService
 from doomtp_bot.customcmds.resolution import CustomCommandLoader, SystemResolver
 from doomtp_bot.customcmds.service import CustomCommandService
 from doomtp_bot.customcmds.system import CoreNotInstalled, require_core
+from doomtp_bot.delays.runner import DelayRunner
+from doomtp_bot.delays.store import DelayedRuns
 from doomtp_bot.filters.service import FilterService
 from doomtp_bot.history.backfill import BackfillService
 from doomtp_bot.history.enrich import Enricher, TwitchCdn
@@ -192,6 +194,8 @@ class Bot:
         await self.http_hosts.reload()
         self.run_limits = RunLimitStore(dbs.bot)  # how much one run may do (ADR-0043)
         await self.run_limits.reload()
+        self.delayed = DelayedRuns(dbs.bot)  # what `after` runs later (ADR-0047)
+        await self.delayed.reload()
         self.customcmds = CustomCommandService(
             dbs.bot, on_grants_changed=self.access.reload, filters=self.content_filter
         )
@@ -287,6 +291,7 @@ class Bot:
             chatlog_writer=self.writer,  # `http` logs each request it makes (ADR-0020)
             http_hosts=self.http_hosts,
             run_limits=self.run_limits,
+            delays=self.delayed,
             http=HttpFetcher(self.http_hosts),  # fetches nothing until an admin allows a host
         )
         if twitch is not None:
@@ -337,6 +342,17 @@ class Bot:
             activity=self.activity,
             streams=self.streams,
         )
+        self.delays = DelayRunner(
+            store=self.delayed,
+            runtime=self.runtime,
+            policy=self.policy,
+            outbox=self.outbox,
+            triggers=self.triggers,
+            moderation=self.moderation,
+            streams=self.streams,
+            writer=self.writer,
+            chatlog=self.dbs.chatlog,
+        )
         twitch = self.twitch
         self.dispatcher = Dispatcher(
             runtime=self.runtime,
@@ -354,6 +370,7 @@ class Bot:
             bot_badges=self.bot_badges,
             watchers=default_watchers(),
             live=self.live,
+            delays=self.delayed,
         )
 
     async def _record_this_run(self) -> None:
@@ -505,6 +522,7 @@ class Bot:
 
     async def _shut_down(self, twitch_start: asyncio.Task[None]) -> None:
         await self.timers.stop()
+        await self.delays.stop()
         await self.probe.stop()
         if self.poller is not None:
             await self.poller.stop()
@@ -610,6 +628,7 @@ class Bot:
                     if self.poller is not None:
                         await self.poller.poll()
                         self.poller.start()
+                    self.delays.start()  # only now can the bot speak; what came due while it was down runs
                     queued = await self.backfill_queue.queue_startup()  # gaps since the last run (ADR-0008)
                     if queued:
                         log.info("history.startup_backfill", channels=len(queued))

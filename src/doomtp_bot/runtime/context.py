@@ -17,6 +17,7 @@ from doomtp_bot.runtime.values import UserResolver
 from doomtp_bot.runtime.variables import ANY, DeclaredVariables
 
 if TYPE_CHECKING:
+    from doomtp_bot.runtime.delays import Call, NewDelay
     from doomtp_bot.runtime.result import Result
     from doomtp_bot.runtime.spec import CommandSpec
     from doomtp_bot.runtime.variables import VariableSession
@@ -116,6 +117,10 @@ class ExecContext:
     loops: dict[tuple[str, int], int] = field(default_factory=dict)  # what one turn of each `foreach` counts
     in_loop: bool = False  # preflight only: `$item` can be read here
     subst_depth: int = 0  # `{!...}` invocations currently open
+    calls: tuple[Call, ...] = ()  # the custom commands being run, outermost first
+    delays: list[NewDelay] = field(default_factory=list)  # what `after` scheduled, saved when the run ends (ADR-0047)
+    cancelled_delays: list[int] = field(default_factory=list)  # what `after cancel` stops, likewise
+    delay_chain: int = 0  # how many `after` blocks led to this run
     sent: list[str] = field(default_factory=list)  # lines a command sent itself (`mecho`), for the run log
 
     @property

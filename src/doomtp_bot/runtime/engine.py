@@ -12,10 +12,11 @@ from typing import Any, Protocol
 import structlog
 
 from doomtp_bot.core import metrics
-from doomtp_bot.lang.ast import Node
+from doomtp_bot.lang.ast import Invocation, Node
 from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, NotACommand, ParserParams, parse, preprocess_line, strip_prefix
 from doomtp_bot.runtime.context import ChannelInfo, Chatter, ExecContext, Publisher, RunCancelled
+from doomtp_bot.runtime.delays import Call, find
 from doomtp_bot.runtime.executor import Executor, Scope, ScopeArgs
 from doomtp_bot.runtime.limits import RunLimits
 from doomtp_bot.runtime.namespaces import is_reserved_var_name
@@ -41,6 +42,10 @@ from doomtp_bot.runtime.variables import (
 log = structlog.get_logger(__name__)
 
 EXPR_TIMEOUT_S = 6.0
+
+
+class DelayGone(Exception):
+    """A block left for later may not run any more (ADR-0047); the message says why."""
 
 
 @dataclass
@@ -191,7 +196,56 @@ class Runtime:
                 parse_error_visible=visible,
             ).send
             return self._finish(report, started, ctx)
+        return await self._run_node(text, node, ctx, started, Scope({}, scope_args), stdin)
 
+    async def resume(self, saved: dict[str, Any], body: str, ctx: ExecContext) -> RunReport:
+        """Run a block `after` left for later (ADR-0047), in a context made for now. The commands it was in are
+        looked up again on the way, as the invoker reaches them today. Raises DelayGone when it may not run."""
+        started = time.monotonic()
+        try:
+            node = parse(saved["source"], Context(saved["context"]), self.parser_params(saved["prefix"]))
+        except (ParseError, NotACommand):  # saved by another version of the language
+            raise DelayGone("its text can't be read any more") from None
+        found = find(node, saved["at"])
+        if found is None:
+            raise DelayGone("its text can't be read any more")
+        for call in saved["calls"]:
+            wanted = Invocation(1, call["alias"], call["personal"], (), None, (0, 0))
+            resolver = self.resolver
+            if self.custom is not None:
+                resolver = await self.custom.resolver_for(ctx, wanted, resolver)
+            resolved = resolver.resolve(ctx, wanted)
+            if resolved is None or resolved.custom is None or resolved.custom.command_id != call["command_id"]:
+                raise DelayGone(f"{call['alias']} isn't available here any more")
+            if not self.policy.check(ctx, resolved.spec).allowed:
+                raise DelayGone(f"{call['alias']} may not be run any more")
+            ctx.publisher, ctx.calls = resolved.custom.publisher(call["alias"]), (*ctx.calls, Call(**call))
+        ctx.context = Context(saved["context"])
+        args = saved["args"]
+        scope = Scope(
+            {},
+            ScopeArgs(tuple(args["values"]), args["raw_text"], tuple(args["raw_offsets"]), args["params"]),
+        )
+        if saved["item"] is not None:
+            (scope.item, scope.item_number), ctx.in_loop = saved["item"], True
+        scope.results = {int(n): Result(*result) for n, result in saved["results"].items()}
+        scope.executed = list(scope.results)
+        prev = None if saved["prev"] is None else Result(*saved["prev"])
+        return await self._run_node(body, found.body, ctx, started, scope, None, prev)
+
+    async def _run_node(
+        self,
+        text: str,
+        node: Node,
+        ctx: ExecContext,
+        started: float,
+        scope: Scope,
+        stdin: Result | None,
+        prev: Result | None = None,
+    ) -> RunReport:
+        """Preflight, execution and what follows. `scope` comes with its arguments, and for a delayed block the
+        results from before it."""
+        before = len(scope.executed)
         resolver = self.resolver
         if self.custom is not None:
             resolver = await self.custom.resolver_for(ctx, node, resolver)
@@ -210,11 +264,11 @@ class Runtime:
             return self._finish(report, started, ctx)
 
         ctx.commands, ctx.loops = pre.commands, pre.loops
-        scope = Scope(pre.resolved, scope_args, pre.bodies)
+        scope.resolved, scope.bodies = pre.resolved, pre.bodies
         report = RunReport(text, Result(), "runtime", ast=node)
         try:
             async with asyncio.timeout(self.expr_timeout):
-                report.result = await self.executor.run(node, ctx, scope, stdin)
+                report.result = await self.executor.run(node, ctx, scope, stdin, prev)
         except RunCancelled:
             ctx.variables.discard()
             report.result = Result.failure(Code.CANCELLED, "cancelled by moderation")
@@ -230,9 +284,12 @@ class Runtime:
             else:
                 try:
                     report.committed = await ctx.variables.commit(ctx)
+                    if ctx.services.delays is not None and (ctx.delays or ctx.cancelled_delays):
+                        await ctx.services.delays.apply(ctx.delays, ctx.cancelled_delays)
                 except VariableError as exc:
                     log.warning("variables.commit_failed", run_id=ctx.run_id, error=exc.message)
                     report.result = exc.result()
+        scope.executed = scope.executed[before:]
         _record_executed(report, scope)
         await self._settle(report, ctx)
         return self._finish(report, started, ctx)

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from doomtp_bot.customcmds.limits import RunLimitStore
     from doomtp_bot.customcmds.packs import PackService
     from doomtp_bot.customcmds.service import CustomCommandService
+    from doomtp_bot.delays.store import DelayedRuns
     from doomtp_bot.filters.service import FilterService
     from doomtp_bot.history.jobs import BackfillJobs
     from doomtp_bot.history.provider import HistoryProvider
@@ -96,6 +97,8 @@ def service(ctx: CommandContext, name: Literal["http"]) -> HttpFetcher: ...
 def service(ctx: CommandContext, name: Literal["http_hosts"]) -> HostStore: ...
 @overload
 def service(ctx: CommandContext, name: Literal["run_limits"]) -> RunLimitStore: ...
+@overload
+def service(ctx: CommandContext, name: Literal["delays"]) -> DelayedRuns: ...
 @overload
 def service(ctx: CommandContext, name: Literal["twitch"]) -> TwitchService: ...
 @overload

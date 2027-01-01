@@ -1,11 +1,12 @@
 Line        ::= Prefix Gap? ( Expr | Expression )
 Expr        ::= Pipeline ( ( '&&' | '||' ) Pipeline )*
 Pipeline    ::= Stage ( '|' Stage )*
-Stage       ::= ( Group | IfElse | Switch | ForEach | Invocation ) ( ( '->' | '-->' ) VarRef )?
+Stage       ::= ( Group | IfElse | Switch | ForEach | After | Invocation ) ( ( '->' | '-->' ) VarRef )?
 Group       ::= '(' Expr ')'
 IfElse      ::= Prefix? 'ifelse' Argument Group ( Argument Group )* Group?
 Switch      ::= Prefix? 'switch' Argument ( Argument Group )+ Group?
 ForEach     ::= Prefix? 'foreach' Argument? Group
+After       ::= Prefix? 'after' Argument ( 'name=' Argument )? Group
 Invocation  ::= Prefix? Gap? '@'? Name Argument*
               | Prefix? Gap? ( 'check' | 'calc' ) Expression
 Argument    ::= ( Text | Quoted | Escape | Placeholder )+

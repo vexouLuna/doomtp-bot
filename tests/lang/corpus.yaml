@@ -416,3 +416,47 @@ cases:
     context: body
     input: 'foreach [1,2] ( echo a ) ( echo b )'
     error: E_UNEXPECTED_OPERATOR
+
+  # ADR-0047: after.
+  - id: V2.54-after
+    context: body
+    input: 'after 5m ( echo {_1} && echo b )'
+    ast: 'After("5m", Group(And(echo["{_1}"], echo["b"])))'
+
+  - id: V2.55-after-named-glued-and-followed
+    input: '!after {arg.1} name=w{arg.2} (echo a) && echo b'
+    ast: 'And(After("{arg.1}", "w{arg.2}", Group(echo["a"])), echo["b"])'
+
+  - id: V2.56-after-cancel-is-a-command
+    input: '!after cancel wig || true'
+    ast: 'Or(after["cancel","wig"], true[])'
+
+  - id: V2.57-after-cancel-in-a-substitution
+    context: body
+    input: 'echo {!after list}'
+    ast: 'echo["{!after[\"list\"]}"]'
+
+  - id: V2.58-after-is-not-a-substitution
+    context: body
+    input: 'echo {!after 5m (echo a)}'
+    error: E_BAD_PLACEHOLDER
+
+  - id: V2.59-after-needs-a-time
+    context: body
+    input: 'after ( echo a )'
+    error: E_EXPR_SYNTAX
+
+  - id: V2.60-after-needs-a-group
+    context: body
+    input: 'after 5m echo hi'
+    error: E_EXPR_SYNTAX
+
+  - id: V2.61-after-needs-a-body
+    context: body
+    input: 'after 5m name=wig'
+    error: E_MISSING_OPERAND
+
+  - id: V2.62-after-name-needs-a-value
+    context: body
+    input: 'after 5m name= ( echo a )'
+    error: E_EXPR_SYNTAX

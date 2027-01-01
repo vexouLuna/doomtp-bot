@@ -17,6 +17,7 @@ from doomtp_bot.core import metrics
 from doomtp_bot.core.build import BUILD, uptime_s
 from doomtp_bot.lang.ast import (
     Access,
+    After,
     And,
     ArgSource,
     Binary,
@@ -49,6 +50,17 @@ from doomtp_bot.lang.errors import ParseError
 from doomtp_bot.lang.parser import Context, parse_template
 from doomtp_bot.runtime import formats, ops
 from doomtp_bot.runtime.context import Args, CommandContext, ExecContext, RunCancelled
+from doomtp_bot.runtime.delays import (
+    MAX_CHAIN,
+    MAX_DELAY_S,
+    MIN_DELAY_S,
+    NAME_RE,
+    Call,
+    DelayError,
+    NewDelay,
+    owner_of,
+    snapshot,
+)
 from doomtp_bot.runtime.ops import ExprError, as_number
 from doomtp_bot.runtime.result import (
     ERROR_CODES,
@@ -219,8 +231,11 @@ class Executor:
         self.policy = policy
         self.stage_timeout = stage_timeout
 
-    async def run(self, node: Node, ctx: ExecContext, scope: Scope, stdin: Result | None = None) -> Result:
-        return await self._eval(node, ctx, scope, prev=stdin, stdin=stdin)
+    async def run(
+        self, node: Node, ctx: ExecContext, scope: Scope, stdin: Result | None = None, prev: Result | None = None
+    ) -> Result:
+        """`prev` is the first `{_}` when it isn't `stdin`'s: a block `after` left for later."""
+        return await self._eval(node, ctx, scope, prev=stdin if prev is None else prev, stdin=stdin)
 
     # ── §6.3 evaluation ─────────────────────────────────────────────────────
     async def _eval(
@@ -265,6 +280,8 @@ class Executor:
                 return await self._eval(picked, ctx, scope, prev, stdin)
             case ForEach():
                 return await self._for_each(node, ctx, scope, prev, stdin)
+            case After():
+                return await self._after(node, ctx, scope, prev)
             case Store(inner, target, append):
                 r = await self._eval(inner, ctx, scope, prev, stdin)
                 if not r.ok:
@@ -325,6 +342,51 @@ class Executor:
         done = Result.success(", ".join(said), data)
         if done.data_size() > MAX_DATA_BYTES:
             return error_result("E_DATA_TOO_LARGE", "foreach produced too much data")
+        return done
+
+    async def _after(self, node: After, ctx: ExecContext, scope: Scope, prev: Result | None) -> Result:
+        """Note the block for later (ADR-0047). It says nothing, so a trigger that schedules one stays quiet."""
+        store, registry = ctx.services.delays, ctx.services.registry
+        command = registry.get("after") if registry is not None else None
+        if command is not None:  # a channel turns it off, or limits who may use it, as it does any command
+            decision = self.policy.check(ctx, command.spec)
+            if not decision.allowed:
+                said = "permission denied" if decision.code == Code.DENIED else "after is turned off here"
+                return Result.failure(decision.code, said, dict(decision.info))
+        try:
+            delay = await self.argument(node.delay, ctx, scope, prev)
+            given = None if node.name is None else await self.argument(node.name, ctx, scope, prev)
+            delay_s = await convert(delay, "duration", minimum=MIN_DELAY_S, maximum=MAX_DELAY_S)
+        except (MissingValue, ExprError, SubstFailed) as exc:
+            return expression_failure(exc)
+        except ConversionError:
+            return Result.failure(Code.USAGE, "after: the time is from 1s to 24h, such as 30s, 5m or 1h30m")
+        name = None if given is None else render(given).lower()
+        if name is not None and NAME_RE.fullmatch(name) is None:
+            return Result.failure(Code.USAGE, "after: a name is letters, digits, _ and -, up to 64")
+        done = Result.success(None, {"name": name, "in": delay_s, "at": int(ctx.clock()) + delay_s})
+        if ctx.dry_run:
+            return done
+        if store is None or ctx.in_callback or (ctx.publisher is not None and not ctx.calls):
+            return Result.failure(Code.FAIL, "after can't be used here")  # a callback, or `cc run`
+        if ctx.delay_chain >= MAX_CHAIN:
+            return Result.failure(Code.FAIL, f"after: at most {MAX_CHAIN} delays one after another")
+        try:
+            new = NewDelay(
+                channel_id=ctx.channel.id,
+                owner=owner_of(ctx),
+                name=name,
+                delay_s=delay_s,
+                user_id=ctx.invoker.id if ctx.invoker else None,
+                typed=ctx.trigger_id is None,
+                message_id=ctx.message_id,
+                body=node.text,
+                state=snapshot(node, ctx, scope, prev),
+            )
+            store.check(new, ctx.delays)
+        except DelayError as exc:
+            return Result.failure(Code.FAIL, f"after: {exc}")
+        ctx.delays.append(new)
         return done
 
     async def _invoke(
@@ -431,12 +493,13 @@ class Executor:
         target = resolved.custom
         assert target is not None
         body_scope = Scope(scope.bodies.get(target.command_id, {}), args, scope.bodies, target.command_id)
-        publisher, context = ctx.publisher, ctx.context
+        publisher, context, calls = ctx.publisher, ctx.context, ctx.calls
         ctx.publisher, ctx.context = target.publisher(inv.name), Context.BODY
+        ctx.calls = (*calls, Call(inv.name, inv.personal, target.command_id))
         try:
             return await self._eval(target.body, ctx, body_scope, prev=stdin, stdin=stdin)
         finally:
-            ctx.publisher, ctx.context = publisher, context
+            ctx.publisher, ctx.context, ctx.calls = publisher, context, calls
 
     # ── §5.3 argument binding ───────────────────────────────────────────────
     async def bind(
